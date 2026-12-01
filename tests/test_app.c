@@ -251,6 +251,60 @@ int main(void) {
     assert(view.messages[view.message_count - 1].time > 0);
     puts("PASS: messages in both directions with timestamps");
 
+    /* 1.4 chat picture: Mika sends a photo, Alex sees the message and loads the picture */
+    {
+        UiState vb;
+        memset(&vb, 0, sizeof(vb));
+        app_snapshot(&B, &vb);
+        assert(!app_import_file(&B, "tests/fixtures/big.jpg", vb.groups[0].link, IMPORT_CHAT));
+        int st = 0;
+        for (int t = 0; t < 200; t++) {
+            vb.revision = 0;
+            app_snapshot(&B, &vb);
+            st = vb.import_state;
+            if (st == IMPORT_READY || st == IMPORT_FAILED)
+                break;
+            usleep(50000);
+        }
+        assert(st == IMPORT_READY);
+        assert(!app_send_picture(&B, ""));
+        char hash[33] = "";
+        int alink = -1;
+        for (int t = 0; t < 200 && !hash[0]; t++) {
+            view.revision = 0;
+            app_snapshot(&A, &view);
+            for (int i = 0; i < view.message_count; i++)
+                if (view.messages[i].img[0]) {
+                    snprintf(hash, sizeof(hash), "%s", view.messages[i].img);
+                    alink = view.groups[0].link;
+                }
+            usleep(50000);
+        }
+        assert(hash[0] && alink >= 0);
+        OrbitImage im = {0};
+        int got = 0;
+        for (int t = 0; t < 200 && !got; t++) {
+            if (!app_img_load(&A, hash, &im))
+                got = 1;
+            else
+                app_img_request(&A, alink, hash);
+            usleep(50000);
+        }
+        assert(got && im.w > 0 && im.h > 0 && im.w <= 640 && im.h <= 640);
+        printf("chat picture %s arrived as %dx%d\n", hash, im.w, im.h);
+        image_free(&im);
+        for (int t = 0; t < 100; t++) {
+            vb.revision = 0;
+            app_snapshot(&B, &vb);
+            if (vb.import_state == IMPORT_DONE)
+                break;
+            usleep(50000);
+        }
+        assert(vb.import_state == IMPORT_DONE);
+        app_import_cancel(&B);
+        puts("PASS: chat picture from one console arrives on the other (upload, message, download)");
+    }
+
     /* voice chat: both join the call of the group, speech from one reaches the other */
     assert(!app_call_toggle(&A));
     assert(!app_call_toggle(&B));

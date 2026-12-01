@@ -4,6 +4,7 @@
 #include "orbit.h"
 #include "games.h"
 #include "directory.h"
+#include "image.h"
 #define UI_GROUPS 64
 #define UI_MESSAGES 80
 #define APP_LINKS 16
@@ -74,6 +75,7 @@ typedef struct {
     uint32_t time, rev;
     uint32_t react[ORBIT_REACTIONS];
     char name[49], oid[ORBIT_ID_TEXT], text[ORBIT_TEXT], rname[49], rtext[97], pic[33], anim[33];
+    char img[33]; /* 1.4: picture in the message (chatimg.h), "" = none */
 } UiMessage;
 typedef struct {
     int speaking, self, user, local_muted, volume, server_muted;
@@ -251,7 +253,7 @@ typedef struct OrbitApp {
     char anim_want[8][33];
     uint64_t anim_when[8];
     char dl_hash[33];
-    int dl_link;
+    int dl_link, dl_img; /* dl_img: 1.4 the download is a chat picture (.img), not an animation */
     uint8_t *dl_buf;
     size_t dl_n, dl_total;
     uint64_t dl_since;
@@ -342,7 +344,8 @@ typedef struct {
     char list_title[96], list_note[512];
     char qr[160]; /* 1.2: QR code shown next to the list (phone upload address) */
     char preview_pic[33], preview_anim[33]; /* 1.2: picture shown next to the list (import preview) */
-    int preview_square;                      /* server icon (rounded square) instead of a circle */
+    int preview_square;                      /* server icon (rounded square) instead of a circle; 2 = 1.4 chat picture */
+    char img_view[33];                       /* 1.4: chat picture shown full screen ("" = none) */
     struct {
         int id, flags;
         uint32_t color;
@@ -438,6 +441,14 @@ int app_import_file(OrbitApp *app, const char *path, int link, int gid);
 /* anchor: 0 centre, 1 top/left, 2 bottom/right (which part of a non-square picture is kept) */
 int app_import_crop(OrbitApp *app, int anchor);
 int app_import_confirm(OrbitApp *app);
+/* 1.4 chat pictures: app_import_file/app_import_picture with gid IMPORT_CHAT prepare one
+ * (preview: UiState.import_pic = its name), app_send_picture sends it to the open text channel. */
+#define IMPORT_CHAT (-2)
+int app_send_picture(OrbitApp *app, const char *caption);
+/* picture of a message (UiMessage.img): fetch it from the host behind link if not here yet ... */
+void app_img_request(OrbitApp *app, int link, const char *hash);
+/* ... and load it (out->px allocated, caller frees with image_free). -1 = not here (yet). */
+int app_img_load(OrbitApp *app, const char *hash, OrbitImage *out);
 void app_import_cancel(OrbitApp *app);
 void app_import_reset(OrbitApp *app);
 void app_anim_request(OrbitApp *app, const char *hash);
@@ -512,6 +523,10 @@ int ui_toast_visible(const UiState *s, uint64_t now);
 /* 1.2 profile pictures: folder with <hash>.pic files, and who to ask for a missing one */
 void ui_set_pic_dir(const char *dir);
 extern void (*ui_pic_wanted)(const char *hash);
+/* 1.4: a chat picture is drawn but not on this console yet (the front end fetches it) */
+extern void (*ui_img_wanted)(const char *hash);
+/* 1.4: is the text only the placeholder older versions show for a picture ("[Picture]")? */
+int ui_pic_placeholder(const char *text);
 extern void (*ui_anim_wanted)(const char *hash);
 /* 1.2 animated pictures: enabled = not "Reduce motion" and not "animated pictures off";
  * load: average frame drawing time (pauses animations when the console is busy);

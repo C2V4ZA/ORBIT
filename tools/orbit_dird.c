@@ -378,6 +378,87 @@ static void do_report(int fd, const char *body, size_t n, const uint8_t who[8]) 
     cJSON_Delete(r);
     reply(fd, 200, "{\"ok\":true}");
 }
+/* ---------- anonymous usage count (operator dashboard) ----------
+ * Every app with Discover set up fetches /v1/list about every 10 minutes. Per UTC day the number of
+ * different addresses that did so is counted with a keyed hash whose key is random, lives only in
+ * memory and is replaced every day: no address is stored, and days cannot be linked to each other.
+ * usage.json holds nothing but {"days":{"YYYY-MM-DD":count,...}} (last 400 days). */
+#define USAGE_SLOTS 65536
+static uint64_t usage_seen[USAGE_SLOTS];
+static uint8_t usage_key[32];
+static int usage_today = -1, usage_count, usage_dirty;
+static uint32_t usage_saved;
+static const char *usage_path = "usage.json";
+static void usage_save(void) {
+    cJSON *root = NULL;
+    FILE *f = fopen(usage_path, "rb");
+    if (f) {
+        static char b[65536];
+        size_t n = fread(b, 1, sizeof(b) - 1, f);
+        fclose(f);
+        b[n] = 0;
+        root = cJSON_Parse(b);
+    }
+    if (!root)
+        root = cJSON_CreateObject();
+    cJSON *days = cJSON_GetObjectItem(root, "days");
+    if (!cJSON_IsObject(days)) {
+        cJSON_DeleteItemFromObject(root, "days");
+        days = cJSON_AddObjectToObject(root, "days");
+    }
+    char d[16];
+    time_t t = (time_t)usage_today * 86400;
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    strftime(d, sizeof(d), "%Y-%m-%d", &tm);
+    cJSON_DeleteItemFromObject(days, d);
+    cJSON_AddNumberToObject(days, d, usage_count);
+    while (cJSON_GetArraySize(days) > 400)
+        cJSON_DeleteItemFromArray(days, 0);
+    char *text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!text)
+        return;
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", usage_path);
+    f = fopen(tmp, "wb");
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+        rename(tmp, usage_path);
+    }
+    free(text);
+    usage_dirty = 0;
+    usage_saved = now_s();
+}
+static void usage_note(const char *addr) {
+    int today = (int)(now_s() / 86400);
+    if (today != usage_today) {
+        if (usage_dirty)
+            usage_save();
+        usage_today = today;
+        usage_count = 0;
+        memset(usage_seen, 0, sizeof(usage_seen));
+        orbit_random(usage_key, sizeof(usage_key));
+        usage_dirty = 1;
+    }
+    uint64_t h;
+    crypto_blake2b_keyed((uint8_t *)&h, 8, usage_key, 32, (const uint8_t *)addr, strlen(addr));
+    h |= 1;
+    for (uint32_t i = (uint32_t)h & (USAGE_SLOTS - 1), k = 0; k < USAGE_SLOTS / 2;
+         k++, i = (i + 1) & (USAGE_SLOTS - 1)) {
+        if (usage_seen[i] == h)
+            break;
+        if (!usage_seen[i]) {
+            usage_seen[i] = h;
+            usage_count++;
+            usage_dirty = 1;
+            break;
+        }
+    }
+    if (usage_dirty && now_s() - usage_saved >= 60)
+        usage_save();
+}
 static void serve(int fd, const struct sockaddr_storage *from) {
     /* reporter / rate identity: a keyed hash of the address, never the address itself */
     static uint8_t salt[32];
@@ -434,8 +515,10 @@ static void serve(int fd, const struct sockaddr_storage *from) {
     char *query = strchr(path, '?');
     if (query)
         *query++ = 0;
-    if (!strcmp(method, "GET") && !strcmp(path, "/v1/list"))
+    if (!strcmp(method, "GET") && !strcmp(path, "/v1/list")) {
+        usage_note(addr);
         do_list(fd, query ? query : "");
+    }
     else if (!strcmp(method, "POST") && !strcmp(path, "/v1/announce"))
         do_announce(fd, body, (size_t)length);
     else if (!strcmp(method, "POST") && !strcmp(path, "/v1/report"))
@@ -475,6 +558,8 @@ int main(int argc, char **argv) {
             state_path = argv[++i];
         else if (!strcmp(argv[i], "--key") && i + 1 < argc)
             key_path = argv[++i];
+        else if (!strcmp(argv[i], "--usage") && i + 1 < argc)
+            usage_path = argv[++i];
         else if (!strcmp(argv[i], "--allow-private"))
             allow_private = 1;
         else if (!strcmp(argv[i], "--print-pub"))
@@ -483,7 +568,7 @@ int main(int argc, char **argv) {
             unhide = argv[++i];
         else {
             fprintf(stderr, "usage: orbit-dird [--port N] [--state FILE] [--key FILE] [--allow-private] "
-                            "[--print-pub] [--unhide SERVER:ID]\n");
+                            "[--print-pub] [--unhide SERVER:ID] [--usage FILE]\n");
             return 2;
         }
     }

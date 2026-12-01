@@ -4,7 +4,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
-#define ORBIT_VERSION "1.3.0"
+#define ORBIT_VERSION "1.4.0"
 /* 1.3 crossplay: which console this build runs on (1 PS3, 2 PS4); sent with the profile and with
  * every public server listing, so Discover can show where a community is hosted */
 #ifdef ORBIT_PS4
@@ -142,6 +142,7 @@ typedef struct {
     int group, user, channel, flags;
     uint32_t react[ORBIT_REACTIONS];
     char text[ORBIT_TEXT];
+    char img[33]; /* 1.4: picture in the message (chatimg.h), "" = none */
 } OrbitMessage;
 typedef struct {
     int used, state, user; /* user index on this PS3 once known, else -1 */
@@ -271,6 +272,15 @@ OrbitLink *orbit_wrap_group(int fd, const char *code, char *reason, size_t capac
 /* Relay ("Vermittler"): a small server both consoles reach from inside their home network.
  * The relay only splices TCP streams; TLS stays end to end between the consoles. */
 #define ORBIT_RELAY_PORT 31400
+/* official ORBIT cloud (docs/CLOUD.md): Discover list, signed with ORBIT_DIRECTORY_PUB. Only console
+ * builds use it by default; PC tools and tests never contact it unless a directory.cfg says so. */
+#if defined(__PPU__) || defined(ORBIT_PS4)
+#define ORBIT_DIRECTORY_URL "http://81.88.23.210:8470"
+#else
+#define ORBIT_DIRECTORY_URL ""
+#endif
+#define ORBIT_DIRECTORY_PUB "eb9182b1de1e55c4f6e240dfa5e4b28ae6d3b61362562f6100f8d55963e9717b"
+#define ORBIT_CLOUD_RELAY "81.88.23.210:31400"
 typedef struct OrbitRelayHost OrbitRelayHost;
 OrbitRelayHost *orbit_relay_host_start(const char *relay, const char server_id[17],
                                        const uint8_t key[32], OrbitStore *store, int local_port);

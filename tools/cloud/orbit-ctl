@@ -1,0 +1,20 @@
+#!/bin/bash
+# orbit-ctl: talk to the running orbit-cloud (see tools/orbit_cloud.c for the commands)
+#   sudo orbit-ctl status | create-full NAME | invite GID | members GID | roles GID |
+#        give-role GID USER ROLE | take-role GID USER ROLE | public GID on|off |
+#        describe GID TEXT | welcome GID TEXT | read GID | delete GID MSGID | kick GID USER
+set -e
+DIR=${ORBIT_CLOUD_DIR:-/var/lib/orbit-cloud}/cmd
+[ $# -ge 1 ] || { sed -n 2,5p "$0"; exit 2; }
+N=ctl-$$-$RANDOM
+printf '%s\n' "$*" | sudo -u orbit tee "$DIR/$N.cmd" >/dev/null
+for i in $(seq 1 400); do
+    if sudo -u orbit test -f "$DIR/$N.out"; then
+        sudo -u orbit cat "$DIR/$N.out"
+        sudo -u orbit rm -f "$DIR/$N.out"
+        exit 0
+    fi
+    sleep 0.1
+done
+echo "no answer (is orbit-cloud running? systemctl status orbit-cloud)"
+exit 1

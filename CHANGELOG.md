@@ -2,6 +2,23 @@
 
 All public releases of ORBIT. Downloads: [Releases](https://github.com/C2V4ZA/ORBIT/releases).
 
+## [1.4.0] — Pictures in chat & always-on ORBIT · preview
+
+Preview build: tested on the desktop (116 automated tests, including two complete apps exchanging a chat picture, and a picture sent over the internet with the Privacy Shield on, through the ORBIT relay to the always-on server and loaded back). **Not yet tested on a real PS3 or PS4.** PS3 and PS4 builds come from the same code.
+
+### Added
+- **Pictures in chat** (PS3 and PS4): □ in a text channel or private chat opens a picture list – the console's screenshot/photo folder (PS3: `/dev_hdd0/photo`, `/dev_hdd0/PICTURE`; PS4: `/user/av_contents/photo`) and USB sticks, newest first. Preview, then *Send* or *Send with text*. In the chat the picture is shown under the message; ✕ › *View picture* opens it full screen. Sending needs a connection to the server (pictures are never queued on the console).
+- **Picture privacy**: the picked file is never sent. ORBIT decodes it with its strict readers and redraws it as an ORBIT picture (max. 640 × 360 pixels, ≤ 384 KB, no metadata, no location, no file name). The server only hands it to members who can read a message showing it, and deletes it with the last such message.
+- **Official ORBIT relay by default**: without your own `relay.txt`, ORBIT uses the ORBIT relay, so invitations work over the internet with the Privacy Shield on – no PC, no router settings. The relay only forwards encrypted connections and never shows a console's IP address to another.
+- **Worldwide Discover**: the official, signed ORBIT directory is built in (PS3 and PS4). Its list is signed with a pinned key, so nobody in between can change it.
+- **ORBIT Lounge**: the official community server, online 24/7 – in Discover or with the code `BQP2P-5ABTS-ZEAPZ-FL3GB`.
+- **Run your own always-on ORBIT server**: `orbit-cloud` (headless host), install script with sandboxed systemd services, firewall, daily backups and a private usage dashboard. Guide: [docs/CLOUD.md](docs/CLOUD.md) (German).
+- Directory server: anonymous daily count of consoles that opened Discover (a key that changes every day, no IP addresses stored).
+
+### Compatibility
+- 1.4 talks to 1.3 and 1.2 as before. Older versions see a short *[Picture]* text in the language of the sender instead of the picture; 1.4 hides that text under the picture.
+- With your own `relay.txt` or `directory.cfg` (or `directory.off`) ORBIT keeps using your settings.
+
 ## [1.3.0] — Crossplay & Privacy Shield · preview
 
 Preview build: tested on the desktop (107 automated tests, also under AddressSanitizer/UBSan and ThreadSanitizer, fuzzing, static analysis). **ORBIT 1.3.0 itself has not been tested on a real PS3 or PS4 yet.** It also contains everything from the unreleased 1.2.1 (below).

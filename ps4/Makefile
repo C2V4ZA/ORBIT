@@ -8,13 +8,13 @@ export OO_PS4_TOOLCHAIN
 TC := $(OO_PS4_TOOLCHAIN)
 CC := clang-18
 LD := ld.lld-18
-VERSION := 1.3.0
+VERSION := 1.4.0
 TITLE := ORBIT
 TITLE_ID := ORBT00001
 CONTENT_ID := IV0000-ORBT00001_00-ORBITCHATPS4V001
 BUILD := build
 
-CORE := games.c covers.c covers_net.c image.c gif.c anim.c jpeg.c avatar.c upload.c emoji.c sfx.c \
+CORE := chatimg.c games.c covers.c covers_net.c image.c gif.c anim.c jpeg.c avatar.c upload.c emoji.c sfx.c \
         suggest.c update.c directory.c sealed.c presence.c goldhen_plugins.c watch.c i18n.c platform.c store.c network.c \
         nat.c session.c relay.c bore.c voice_core.c transition.c app.c ui.c main_ps3.c
 SRC := $(addprefix $(PS3)/src/,$(CORE)) $(PS3)/vendor/cJSON.c $(PS3)/vendor/monocypher.c \

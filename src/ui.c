@@ -16,6 +16,8 @@
 #include <time.h>
 static const OrbitImage *pic_get(const char *hash);
 static const OrbitImage *anim_get(const char *hash);
+static const OrbitImage *img_get(const char *hash);
+static void img_fit(const OrbitImage *img, int bw, int bh, int *w, int *h);
 static void anim_close(void);
 static void anim_frame_begin(uint64_t now);
 static void blit(const OrbitImage *img, int x, int y, int w, int h, int r, int fade, unsigned alpha);
@@ -1427,10 +1429,20 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
             const char *body = m->blocked ? T(T_BLOCKED_MESSAGE)
                                : (m->flags & MF_DELETED) ? T(T_DELETED_MESSAGE)
                                                          : m->text;
-            int count = split_lines(body, 19, 740, text_rows);
+            /* 1.4: a picture is shown under the text; the "[Picture]" text older versions get is hidden */
+            int pic = m->img[0] && !m->blocked && !(m->flags & MF_DELETED);
+            const OrbitImage *pimg = NULL;
+            int pw = 0, ph = 0;
+            if (pic) {
+                pimg = img_get(m->img);
+                img_fit(pimg, 400, 225, &pw, &ph);
+                if (pw < 120)
+                    pw = 120;
+            }
+            int count = pic && ui_pic_placeholder(body) ? 0 : split_lines(body, 19, 740, text_rows);
             if (count > 14)
                 count = 14;
-            int extra = (m->reply ? 24 : 0) + (has_reactions(m) ? 32 : 0) + (m->pending ? 20 : 0);
+            int extra = (m->reply ? 24 : 0) + (has_reactions(m) ? 32 : 0) + (m->pending ? 20 : 0) + (pic ? ph + 10 : 0);
             int h = count * 27 + (grouped ? 6 : 40) + extra;
             int y0 = y - h;
             if (l->msg_mode && l->msg_sel == i)
@@ -1478,6 +1490,17 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
                 if (ty + r * 27 >= top)
                     text(438, ty + r * 27, 19, bc, text_rows[r], 780);
             ty += count * 27;
+            if (pic) {
+                if (ty + 4 >= top) {
+                    if (pimg)
+                        blit(pimg, 438, ty + 4, pw, ph, 12, 0, 255);
+                    else {
+                        rrect(438, ty + 4, pw, ph, 12, C_SURF2);
+                        center(438 + pw / 2, ty + 4 + ph / 2 - 9, 15, C_MUTED, T(T_PIC_LOADING), 0);
+                    }
+                }
+                ty += ph + 10;
+            }
             if (has_reactions(m) && !m->blocked) {
                 if (ty + 4 >= top)
                     reactions_row(438, ty + 4, m, 0);
@@ -1998,6 +2021,7 @@ static void hints_main(const UiState *s, const UiLocal *l) {
             x = hint(x, y, K_CROSS, NULL, T(T_H_JOIN));
         else {
             x = hint(x, y, K_CROSS, NULL, T(T_H_WRITE));
+            x = hint(x, y, K_SQUARE, NULL, T(T_H_PICTURE));
             x = hint(x, y, -1, "L2", T(T_H_MESSAGES));
         }
         x = hint(x, y, -1, "SELECT", s->call_state != CALL_OFF ? T(T_H_HANG_UP) : T(T_H_VOICE));
@@ -2204,6 +2228,14 @@ static void preview_panel(const UiLocal *l) {
     memset(&g, 0, sizeof(g));
     orbit_copy(g.pic, sizeof(g.pic), l->preview_pic);
     orbit_copy(g.anim, sizeof(g.anim), l->preview_anim);
+    if (l->preview_square == 2) { /* 1.4: chat picture as it will appear */
+        const OrbitImage *img = img_get(l->preview_pic);
+        int w, h;
+        img_fit(img, 300, 340, &w, &h);
+        if (img)
+            blit(img, 500 - w / 2, 340 - h / 2, w, h, 12, 0, 255);
+        return;
+    }
     if (l->preview_square) {
         server_icon(404, 180, 192, &g);
         server_icon(420, 400, 84, &g);
@@ -2640,6 +2672,21 @@ void ui_render(uint32_t *pixels, int width, int height, const UiState *s, const 
     screen = pixels;
     sw = width;
     sh = height;
+    if (l->img_view[0]) { /* 1.4: a chat picture full screen */
+        drawing_overlay = 0;
+        box(0, 0, 1280, 720, 0x05070c);
+        const OrbitImage *img = img_get(l->img_view);
+        int w, h;
+        img_fit(img, 1200, 620, &w, &h);
+        if (img)
+            blit(img, 640 - w / 2, 340 - h / 2, w, h, 8, 0, 255);
+        else
+            center(640, 330, 20, C_MUTED, T(T_PIC_LOADING), 0);
+        footer_bar();
+        hint(56, 678, K_CIRCLE, NULL, T(T_H_BACK));
+        toast(s, l);
+        return;
+    }
     int overlay = l->kb_active || (l->page != PAGE_CHAT && l->page != PAGE_WELCOME);
     drawing_overlay = 0;
     if (!overlay) {

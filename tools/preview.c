@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "transition.h"
 #include "avatar.h"
+#include "chatimg.h"
 #include "suggest.h"
 #include <math.h>
 #include <sys/stat.h>
@@ -147,6 +148,40 @@ static void make_pic(char hash[33], uint32_t a, uint32_t b, float cx, float cy) 
         avatar_save("build/pics", hash, blob, n);
     image_free(&img);
 }
+/* 1.4: a made-up racing screenshot as a chat picture (nothing from a real game) */
+static void make_shot(char hash[33]) {
+    int W = 1280, H = 720;
+    OrbitImage img = {W, H, malloc((size_t)W * H * 4)};
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float r, g, b;
+            float hill = 430 + 40 * sinf(x / 140.0f) + 25 * sinf(x / 53.0f + 1.0f);
+            if (y < hill) { /* evening sky with a sun */
+                float t = (float)y / hill, d = hypotf(x - 900.0f, y - 300.0f);
+                r = 255 - 120 * t, g = 120 + 60 * t, b = 90 + 140 * t;
+                if (d < 90)
+                    r = 255, g = 230 - d, b = 150 - d;
+            } else { /* hills and a road towards the horizon */
+                float t = (y - hill) / (H - hill);
+                r = 40 + 30 * t, g = 90 + 60 * t, b = 60;
+                float mid = 640 + (y - 470) * 0.15f, half = (y - 440) * 0.9f;
+                if (half > 0 && fabsf(x - mid) < half) {
+                    r = g = b = 70 + 20 * t;
+                    if (fabsf(x - mid) < 6 && ((y / 18) & 1))
+                        r = g = b = 235;
+                }
+            }
+            img.px[(size_t)y * W + x] = 0xFF000000u | (uint32_t)(r < 0 ? 0 : r > 255 ? 255 : r) << 16 |
+                                        (uint32_t)(g < 0 ? 0 : g > 255 ? 255 : g) << 8 | (uint32_t)(b < 0 ? 0 : b > 255 ? 255 : b);
+        }
+    uint8_t *blob;
+    size_t n;
+    if (chatimg_make(&img, &blob, &n, hash) == IMG_OK) {
+        chatimg_save("build/pics", hash, blob, n);
+        free(blob);
+    }
+    image_free(&img);
+}
 /* ORBIT_TRANSITIONS=1: frames of the screen transitions at native 1080p (as on the PS4) */
 static uint32_t tr_a[1920 * 1080], tr_b[1920 * 1080], tr_buf_swap[1920 * 1080];
 static void render1080(uint32_t *dst, UiState *s, UiLocal *l) {
@@ -271,6 +306,8 @@ int main(int argc, char **argv) {
     mkdir("build/pics", 0700);
     make_pic(pic_me, 0x2b5cff, 0x9b4dff, 150, 110);
     make_pic(pic_mika, 0xff8a3d, 0x2bd4a0, 120, 90);
+    char shot_pic[33] = "";
+    make_shot(shot_pic);
     ui_set_pic_dir("build/pics");
     for (int si = 0; si < (int)(sizeof(shots) / sizeof(shots[0])); si++) {
         int lang = shots[si];
@@ -477,6 +514,25 @@ int main(int argc, char **argv) {
         s->call_state = CALL_ONLINE;
         set_row(s, l, TAB_SERVERS, ROW_CHANNEL, g->link, g->id, gen->id);
         shot(tag, "2-server-chat", s, l);
+        { /* 1.4: a screenshot in the chat, then full screen */
+            UiState *pics = malloc(sizeof(*pics));
+            *pics = *s;
+            UiMessage *pm = &pics->messages[3];
+            memset(pm, 0, sizeof(*pm));
+            pm->id = 9;
+            pm->color = 4;
+            pm->time = 1794657600 - 20;
+            snprintf(pm->name, sizeof(pm->name), "Mika");
+            snprintf(pm->text, sizeof(pm->text), "%s", "New best lap on the coast track!");
+            snprintf(pm->img, sizeof(pm->img), "%s", shot_pic);
+            pics->call_state = CALL_OFF;
+            pics->outbox_count = 0;
+            shot(tag, "2b-chat-picture", pics, l);
+            snprintf(l->img_view, sizeof(l->img_view), "%s", shot_pic);
+            shot(tag, "2c-picture-full", pics, l);
+            l->img_view[0] = 0;
+            free(pics);
+        }
         set_row(s, l, TAB_SERVERS, ROW_SERVER, g->link, g->id, 0);
         shot(tag, "3-server-overview", s, l);
         set_row(s, l, TAB_SERVERS, ROW_CHANNEL, g->link, g->id, 7);

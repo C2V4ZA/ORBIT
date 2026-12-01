@@ -6,6 +6,7 @@
 #include "avatar.h"
 #include "utf8copy.h"
 #include "anim.h"
+#include "chatimg.h"
 #include "gif.h"
 #include "monocypher.h"
 #include "notify_core.h"
@@ -1351,6 +1352,8 @@ static void parse_message(UiMessage *u, const cJSON *m, int me) {
     copy(u->text, sizeof(u->text), m, "text");
     copy(u->rname, sizeof(u->rname), m, "rname");
     copy(u->rtext, sizeof(u->rtext), m, "rtext");
+    if (avatar_hash_valid(orbit_string(m, "img")))
+        copy(u->img, sizeof(u->img), m, "img");
     int k = 0;
     const cJSON *x;
     cJSON_ArrayForEach(x, cJSON_GetObjectItem(m, "react")) {
@@ -1430,7 +1433,11 @@ static int own_endpoint(OrbitApp *a, uint32_t *ip, int *port, char *scope, size_
     *ip = 0;
     *port = 0;
     if (a->set.shield) { /* Privacy Shield: only addresses that are not this console's own */
-        if (a->bore_online && a->bore_ip && a->bore_port) {
+        if (a->relay_ip && a->relay_online) { /* 1.4: the always-on relay first (codes stay valid) */
+            *ip = a->relay_ip;
+            *port = ORBIT_INVITE_RELAY | a->relay_port;
+            orbit_copy(scope, cap, T(T_SCOPE_RELAY));
+        } else if (a->bore_online && a->bore_ip && a->bore_port) {
             *ip = a->bore_ip;
             *port = a->bore_port;
             orbit_copy(scope, cap, T(T_SCOPE_TUNNEL));
@@ -1790,13 +1797,20 @@ static cJSON *piece_cmd(const char *data_dir, const char *hash, size_t off, int 
     snprintf(dir, sizeof(dir), "%s/pics", data_dir);
     uint8_t *blob;
     size_t n;
-    if (anim_load(dir, hash, &blob, &n) || off >= n) {
-        if (!anim_load(dir, hash, &blob, &n)) /* off past the end */
-            free(blob);
+    int img = 0; /* 1.4: a chat picture uses the same path */
+    if (anim_load(dir, hash, &blob, &n)) {
+        if (chatimg_load(dir, hash, &blob, &n))
+            return NULL;
+        img = 1;
+    }
+    if (off >= n) { /* off past the end */
+        free(blob);
         return NULL;
     }
     cJSON *q = command("blob_put");
     cJSON_AddStringToObject(q, "hash", hash);
+    if (img)
+        cJSON_AddStringToObject(q, "kind", "img");
     cJSON_AddNumberToObject(q, "offset", (double)off);
     cJSON_AddNumberToObject(q, "total", (double)n);
     if (probe)
@@ -1893,7 +1907,7 @@ static void anim_piece_reply(OrbitApp *a, int link, const cJSON *job, const cJSO
             if (a->dl_n < total) {
                 cJSON *q = command("pic");
                 cJSON_AddStringToObject(q, "hash", h);
-                cJSON_AddStringToObject(q, "kind", "ani");
+                cJSON_AddStringToObject(q, "kind", a->dl_img ? "img" : "ani");
                 cJSON_AddNumberToObject(q, "offset", (double)a->dl_n);
                 bg_queue_locked(a, link, q);
             } else { /* complete: check outside the lock */
@@ -1912,10 +1926,20 @@ static void anim_piece_reply(OrbitApp *a, int link, const cJSON *job, const cJSO
     OrbitAnim an;
     char dir[420];
     snprintf(dir, sizeof(dir), "%s/pics", a->data_dir);
-    int good = !anim_decode(done, done_n, hash, &an);
-    if (good) {
-        anim_free(&an);
-        good = !anim_save(dir, hash, done, done_n);
+    int good;
+    if (!strcmp(orbit_string(job, "kind"), "img")) { /* 1.4 chat picture */
+        OrbitImage im;
+        good = chatimg_decode(done, done_n, hash, &im) == IMG_OK;
+        if (good) {
+            image_free(&im);
+            good = !chatimg_save(dir, hash, done, done_n);
+        }
+    } else {
+        good = !anim_decode(done, done_n, hash, &an);
+        if (good) {
+            anim_free(&an);
+            good = !anim_save(dir, hash, done, done_n);
+        }
     }
     free(done);
     if (good) {
@@ -1970,7 +1994,8 @@ static int run_job(OrbitApp *a, AppLink *L, OrbitLink *c, cJSON *job, int backgr
         return -1;
     }
     int index = (int)(L - a->links);
-    if (!strcmp(op, "pic") && !strcmp(orbit_string(job, "kind"), "ani")) { /* 1.2 animation piece */
+    if (!strcmp(op, "pic") && (!strcmp(orbit_string(job, "kind"), "ani") ||
+                               !strcmp(orbit_string(job, "kind"), "img"))) { /* animation / 1.4 picture piece */
         anim_piece_reply(a, index_of(a, L), job, r);
         cJSON_Delete(r);
         return 0;
@@ -2919,10 +2944,21 @@ int app_start(OrbitApp *a, const char *dir, const char *ip, const char *netmask,
         pthread_mutex_destroy(&a->lock);
         return -1;
     }
-    {   /* 1.2: public directory, only when data/directory.cfg names one (nothing is built in) */
-        char cfgpath[512];
+    {   /* 1.2: public directory: data/directory.cfg if present, else the official ORBIT directory
+         * (docs/CLOUD.md; the list it returns is signed with this pinned key). Tests (app_shield_default
+         * 0) and data dirs with a file "directory.off" use none. */
+        char cfgpath[512], offpath[512];
         snprintf(cfgpath, sizeof(cfgpath), "%s/directory.cfg", dir);
-        if (!dir_config_load(cfgpath, &a->dircfg)) {
+        snprintf(offpath, sizeof(offpath), "%s/directory.off", dir);
+        int have = !dir_config_load(cfgpath, &a->dircfg);
+        FILE *off = fopen(offpath, "r");
+        if (off)
+            fclose(off);
+        if (!have && !off && app_shield_default && ORBIT_DIRECTORY_URL[0]) {
+            orbit_copy(a->dircfg.url, sizeof(a->dircfg.url), ORBIT_DIRECTORY_URL);
+            have = !orbit_unhex(a->dircfg.pub, ORBIT_DIRECTORY_PUB, 32);
+        }
+        if (have) {
             pthread_attr_t attr;
             pthread_attr_init(&attr);
             pthread_attr_setstacksize(&attr, 256 * 1024); /* TLS handshake + buffers */
@@ -3880,6 +3916,7 @@ void app_anim_request(OrbitApp *a, const char *hash) {
                 break;
             orbit_copy(a->dl_hash, sizeof(a->dl_hash), hash);
             a->dl_link = i;
+            a->dl_img = 0;
             a->dl_since = now;
             cJSON *q = command("pic");
             cJSON_AddStringToObject(q, "hash", hash);
@@ -3890,6 +3927,64 @@ void app_anim_request(OrbitApp *a, const char *hash) {
         }
     UNLOCK(a);
 }
+/* 1.4: the picture of a chat message, from the host behind `link` (only it has the picture) */
+void app_img_request(OrbitApp *a, int link, const char *hash) {
+    if (!avatar_hash_valid(hash) || link < 0 || link >= APP_LINKS)
+        return;
+    char dir[420];
+    snprintf(dir, sizeof(dir), "%s/pics", a->data_dir);
+    if (chatimg_exists(dir, hash))
+        return;
+    uint64_t now = orbit_millis();
+    LOCK(a);
+    if (a->dl_hash[0] && now - a->dl_since < 30000) { /* one download at a time */
+        UNLOCK(a);
+        return;
+    }
+    int slot = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!strcmp(a->anim_want[i], hash)) {
+            if (now - a->anim_when[i] < 20000) { /* asked recently */
+                UNLOCK(a);
+                return;
+            }
+            slot = i;
+            break;
+        }
+        if (a->anim_when[i] < a->anim_when[slot])
+            slot = i;
+    }
+    orbit_copy(a->anim_want[slot], sizeof(a->anim_want[slot]), hash);
+    a->anim_when[slot] = now;
+    if (a->links[link].used && a->links[link].state == LINK_ONLINE) {
+        dl_reset_locked(a);
+        a->dl_buf = malloc(CHATIMG_BLOB_MAX);
+        if (a->dl_buf) {
+            orbit_copy(a->dl_hash, sizeof(a->dl_hash), hash);
+            a->dl_link = link;
+            a->dl_img = 1;
+            a->dl_since = now;
+            cJSON *q = command("pic");
+            cJSON_AddStringToObject(q, "hash", hash);
+            cJSON_AddStringToObject(q, "kind", "img");
+            cJSON_AddNumberToObject(q, "offset", 0);
+            bg_queue_locked(a, link, q);
+        }
+    }
+    UNLOCK(a);
+}
+int app_img_load(OrbitApp *a, const char *hash, OrbitImage *out) {
+    char dir[420];
+    snprintf(dir, sizeof(dir), "%s/pics", a->data_dir);
+    uint8_t *b;
+    size_t n;
+    memset(out, 0, sizeof(*out));
+    if (chatimg_load(dir, hash, &b, &n))
+        return -1;
+    int rc = chatimg_decode(b, n, NULL, out);
+    free(b);
+    return rc == IMG_OK ? 0 : -1;
+}
 /* ---------- 1.2 picture import (never on the interface thread) ----------
  * prepare (decode, crop, scale, re-encode; nothing is sent) -> preview -> confirm or cancel.
  * The bytes the user brought stay on this console only until confirm/cancel; what goes out is
@@ -3899,7 +3994,7 @@ static void *import_main(void *arg) {
     LOCK(a);
     uint8_t *data = a->import_src;
     size_t n = a->import_n;
-    int anchor = a->import_anchor;
+    int anchor = a->import_anchor, chat = a->import_target == IMPORT_CHAT;
     char path[300];
     orbit_copy(path, sizeof(path), a->import_path);
     UNLOCK(a);
@@ -3931,6 +4026,36 @@ static void *import_main(void *arg) {
     uint8_t *ablob = NULL, *blob = NULL;
     size_t an = 0, bn = 0;
     char ahash[33] = "", phash[33] = "", dir[420];
+    snprintf(dir, sizeof(dir), "%s/pics", a->data_dir);
+    if (rc == IMG_OK && chat) { /* 1.4 chat picture: whole picture, scaled, re-encoded */
+        OrbitImage full;
+        rc = image_decode_any(data, n, &full);
+        if (rc == IMG_OK) {
+            uint8_t *cblob = NULL;
+            size_t cn = 0;
+            rc = chatimg_make(&full, &cblob, &cn, phash);
+            image_free(&full);
+            if (rc == IMG_OK && chatimg_save(dir, phash, cblob, cn))
+                rc = IMG_E_IO;
+            free(cblob);
+        }
+        LOCK(a);
+        if (rc != IMG_OK) {
+            a->import_state = IMPORT_FAILED;
+            a->import_err = rc;
+        } else {
+            a->import_state = IMPORT_READY;
+            orbit_copy(a->prep_pic, sizeof(a->prep_pic), phash);
+            a->prep_anim[0] = 0;
+            a->pic_gen++;
+        }
+        free(a->import_src); /* the original never stays: nothing else is needed from it */
+        a->import_src = NULL;
+        a->import_running = 0;
+        a->changed++;
+        UNLOCK(a);
+        return NULL;
+    }
     if (rc == IMG_OK) {
         if (gif_sniff(data, n)) {
             rc = anim_make_gif_at(data, n, anchor, &ablob, &an, ahash, &still);
@@ -4046,11 +4171,50 @@ void app_import_cancel(OrbitApp *a) {
     }
     UNLOCK(a);
 }
+/* 1.4: send the prepared chat picture to the open text channel (online only: a picture is never
+ * queued on this console). caption "" = the default text older ORBIT versions show instead. */
+int app_send_picture(OrbitApp *a, const char *caption) {
+    int link, gid;
+    if (selected(a, &link, &gid))
+        return -1;
+    LOCK(a);
+    if (a->import_running || a->import_state != IMPORT_READY || a->import_target != IMPORT_CHAT ||
+        a->links[link].state != LINK_ONLINE) {
+        if (a->links[link].state != LINK_ONLINE)
+            notice_locked(a, T(T_PIC_NEED_ONLINE));
+        UNLOCK(a);
+        return -1;
+    }
+    char hash[33];
+    orbit_copy(hash, sizeof(hash), a->prep_pic);
+    int ch = a->selected_channel;
+    UNLOCK(a);
+    char text[ORBIT_TEXT];
+    if (caption && caption[0])
+        snprintf(text, sizeof(text), "%s", caption);
+    else
+        snprintf(text, sizeof(text), "%s", T(T_PIC_MESSAGE));
+    cJSON *q = app_cmd("send", gid);
+    cJSON_AddNumberToObject(q, "channel", ch);
+    cJSON_AddStringToObject(q, "text", text);
+    cJSON_AddStringToObject(q, "img", hash);
+    LOCK(a);
+    upl_start_locked(a, link, hash, q);
+    a->import_state = IMPORT_SENDING;
+    a->sent_count++;
+    a->changed++;
+    UNLOCK(a);
+    return 0;
+}
 int app_import_confirm(OrbitApp *a) {
     LOCK(a);
     if (a->import_running || a->import_state != IMPORT_READY) {
         UNLOCK(a);
         return -1;
+    }
+    if (a->import_target == IMPORT_CHAT) {
+        UNLOCK(a);
+        return app_send_picture(a, "");
     }
     char phash[33], ahash[33], dir[420];
     orbit_copy(phash, sizeof(phash), a->prep_pic);

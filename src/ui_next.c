@@ -2,6 +2,7 @@
  * Included by ui.c (shares its primitives and palette). Software rendering only: every
  * full-screen effect is computed once and cached; panels are cheap alpha blends. */
 #include "avatar.h"
+#include "chatimg.h"
 #include "utf8copy.h"
 #include "image.h"
 #include "covers.h"
@@ -1336,11 +1337,88 @@ void (*ui_pic_wanted)(const char *hash);
 void ui_set_pic_dir(const char *dir) {
     orbit_copy(pic_dir, sizeof(pic_dir), dir ? dir : "");
 }
+static void img_clear(void);
 void ui_pic_clear(void) {
+    img_clear();
     for (int i = 0; i < PIC_SLOTS; i++) {
         scaled_forget(pics[i].img.px);
         image_free(&pics[i].img);
         memset(&pics[i], 0, sizeof(pics[i]));
+    }
+}
+/* ---------- 1.4: chat pictures (chatimg.h) ---------- */
+#define IMG_SLOTS 8
+static struct {
+    char hash[33];
+    int state, gen; /* 1 = loaded, -1 = not on disk yet (retried when a picture arrives) */
+    uint32_t age;
+    OrbitImage img;
+} chat_imgs[IMG_SLOTS];
+static uint32_t img_age;
+void (*ui_img_wanted)(const char *hash);
+int ui_pic_placeholder(const char *text) {
+    size_t n = text ? strlen(text) : 0;
+    return n >= 3 && n <= 24 && text[0] == '[' && text[n - 1] == ']' && !strchr(text + 1, '[');
+}
+static void img_clear(void) {
+    for (int i = 0; i < IMG_SLOTS; i++) {
+        scaled_forget(chat_imgs[i].img.px);
+        image_free(&chat_imgs[i].img);
+        memset(&chat_imgs[i], 0, sizeof(chat_imgs[i]));
+    }
+}
+static const OrbitImage *img_get(const char *hash) {
+    if (!hash || !hash[0] || !pic_dir[0])
+        return NULL;
+    int slot = -1;
+    for (int i = 0; i < IMG_SLOTS; i++) {
+        if (chat_imgs[i].state && !strcmp(chat_imgs[i].hash, hash)) {
+            chat_imgs[i].age = ++img_age;
+            if (chat_imgs[i].state > 0)
+                return &chat_imgs[i].img;
+            if (chat_imgs[i].gen == pic_gen_now) {
+                if (ui_img_wanted)
+                    ui_img_wanted(hash); /* throttled by the app */
+                return NULL;
+            }
+            slot = i;
+            break;
+        }
+        if (slot < 0 || (chat_imgs[slot].state && (!chat_imgs[i].state || chat_imgs[i].age < chat_imgs[slot].age)))
+            slot = i;
+    }
+    if (pic_loads_frame >= 2) {
+        ui_lazy_pending = 1;
+        return NULL;
+    }
+    pic_loads_frame++;
+    scaled_forget(chat_imgs[slot].img.px);
+    image_free(&chat_imgs[slot].img);
+    memset(&chat_imgs[slot], 0, sizeof(chat_imgs[slot]));
+    orbit_copy(chat_imgs[slot].hash, sizeof(chat_imgs[slot].hash), hash);
+    chat_imgs[slot].age = ++img_age;
+    uint8_t *blob = NULL;
+    size_t n = 0;
+    if (!chatimg_load(pic_dir, hash, &blob, &n) && chatimg_decode(blob, n, hash, &chat_imgs[slot].img) == IMG_OK)
+        chat_imgs[slot].state = 1;
+    else {
+        image_free(&chat_imgs[slot].img);
+        chat_imgs[slot].state = -1;
+        chat_imgs[slot].gen = pic_gen_now;
+        if (ui_img_wanted)
+            ui_img_wanted(hash);
+    }
+    free(blob);
+    return chat_imgs[slot].state > 0 ? &chat_imgs[slot].img : NULL;
+}
+/* fit w x h into a box, keep the aspect */
+static void img_fit(const OrbitImage *img, int bw, int bh, int *w, int *h) {
+    int iw = img ? img->w : 16, ih = img ? img->h : 9;
+    *w = bw;
+    *h = (int)((long)bw * ih / iw);
+    if (*h > bh) {
+        *h = bh;
+        *w = (int)((long)bh * iw / ih);
     }
 }
 static const OrbitImage *pic_get(const char *hash) {

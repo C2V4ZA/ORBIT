@@ -14,7 +14,7 @@
 
 [English](README.md) · [Deutsch](README-DE.md) · **Français** · [Español](README-ES.md)
 
-[**⬇ Télécharger ORBIT 1.3.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.3.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Fonctions](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Historique](CHANGELOG.md)
+[**⬇ Télécharger ORBIT 1.4.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Fonctions](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Historique](CHANGELOG.md)
 
 </div>
 
@@ -29,13 +29,29 @@ ORBIT est une application homebrew indépendante qui apporte une communication m
 
 - **Sans compte, sans mot de passe.** Chaque console se connecte avec sa propre clé secrète.
 - **Sans réglage du routeur, sans PC.** Par Internet, ORBIT ouvre son propre tunnel. Le **Privacy Shield** (activé par défaut) garantit qu'aucune autre console ne se connecte directement à ton adresse IP.
-- **Tes données restent sur tes consoles.** Chaque serveur est hébergé par la PS3 ou PS4 qui l'a créé. Il n'y a pas de serveur d'entreprise ORBIT.
+- **Tes données restent sur tes consoles.** Chaque serveur est hébergé par la PS3 ou PS4 qui l'a créé. Seule exception : l'**ORBIT Lounge** officiel, un serveur communautaire toujours en ligne géré par le projet ORBIT (voir plus bas).
 - **Parle ta langue.** 10 langues, choisies automatiquement selon la langue du système.
 
 <div align="center">
 <img src="docs/screenshots/languages/home-fr.png" alt="ORBIT 1.3.0 en français : accueil avec Spotlight, amis en ligne, messages et tes serveurs" width="88%">
 <br><sub>Accueil d'ORBIT 1.3.0 – rendu par le vrai code d'interface de l'application avec des données d'exemple.</sub>
 </div>
+
+## Nouveautés de la 1.4.0
+
+| | |
+|---|---|
+| **Images dans le chat** | Envoie des captures d'écran et des photos dans chaque salon textuel et chat privé : □ dans le chat, choisis une image du dossier de captures de la console ou d'une clé USB, ajoute un texte si tu veux. Tout le salon la voit ; ✕ › *Voir l'image* l'ouvre en plein écran |
+| **Images et vie privée** | Le fichier d'origine ne quitte jamais ta console : ORBIT redessine l'image (max. 640 × 360, sans métadonnées, sans position, sans nom de fichier) et n'envoie que cette copie. Seuls les membres qui peuvent lire le message peuvent la charger |
+| **Internet sans configuration** | ORBIT utilise maintenant par défaut le relais officiel ORBIT : les invitations marchent pour tous avec le **Privacy Shield** activé, sans PC ni réglages du routeur |
+| **Découvrir dans le monde entier** | La liste Découvrir vient maintenant de l'annuaire officiel et signé d'ORBIT : serveurs publics PS3 et PS4 de partout, sans configuration |
+| **ORBIT Lounge – toujours en ligne** | Le serveur communautaire officiel tourne 24 h/24, même quand toutes les consoles sont éteintes. Rejoins-le dans **Découvrir** ou avec le code `BQP2P-5ABTS-ZEAPZ-FL3GB` |
+| **Compatible** | Les consoles en 1.3 et 1.2 discutent toujours avec la 1.4 : elles voient un court texte *[Image]* à la place de l'image |
+
+> [!NOTE]
+> **La 1.4.0 est une préversion.** Testée sur PC (116 tests automatiques, dont deux consoles qui échangent une image et une image envoyée par Internet via le relais ORBIT au serveur permanent). Pas encore testée sur une vraie PS3 ou PS4. Signale les problèmes dans [Issues](https://github.com/C2V4ZA/ORBIT/issues).
+
+**Serveurs officiels ORBIT et vie privée :** le relais ORBIT ne fait que transmettre des connexions chiffrées ; les consoles ne voient jamais l'adresse IP des autres. La liste Découvrir compte seulement combien de consoles l'ont ouverte par jour, avec une clé qui change chaque jour – aucune adresse IP n'est enregistrée.
 
 ## Nouveautés de la 1.3.0
 
@@ -112,13 +128,13 @@ Complètes : **Français, English, Deutsch, Español, Italiano, Português, Ру
 
 La page Langue indique aussi les langues **pas encore disponibles**, et pourquoi : le japonais, le coréen, le chinois et le hindi ont besoin d'une police qu'ORBIT ne fournit pas encore ; l'arabe a besoin du texte de droite à gauche et de la liaison des lettres ; les autres langues européennes ne sont pas encore traduites. ORBIT n'indique jamais une langue comme complète si elle ne l'est pas.
 
-## Bientôt : serveurs 24/7
+## Serveurs 24/7
 
-Aujourd'hui, un serveur n'est en ligne que tant qu'ORBIT tourne sur la PS3 hôte. Nous travaillons sur un **serveur ORBIT toujours actif** : les communautés **resteront en ligne même quand la PS3 de l'hôte est éteinte** – messages, membres et salons accessibles jour et nuit. Il sera facultatif ; ORBIT continue de fonctionner de PS3 à PS3 comme avant.
+Un serveur normal est en ligne tant que sa console hôte exécute ORBIT. L'**ORBIT Lounge** officiel est toujours en ligne – messages, membres et salons jour et nuit. Tu peux héberger ton propre serveur ORBIT permanent sur un petit serveur Linux : [docs/CLOUD.md](docs/CLOUD.md) (en allemand).
 
 ## Télécharger & installer
 
-1. Télécharge **[Orbit-PS3-1.3.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.3.0)** (ID de titre `ORB000001`).
+1. Télécharge **[Orbit-PS3-1.4.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0)** (ID de titre `ORB000001`).
 2. Copie-le sur une clé USB en FAT32 et installe-le avec le **Package Manager** sur une PS3 sous **CFW ou HEN**.
 3. Lance **Orbit Chat** depuis la colonne Jeu.
 

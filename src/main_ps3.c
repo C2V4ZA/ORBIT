@@ -38,6 +38,14 @@
 #ifndef USB_ROOT_FMT
 #define USB_ROOT_FMT "/dev_usb%03d%s"
 #endif
+/* 1.4: where the console keeps its screenshots and photos (searched two folders deep) */
+#ifndef SHOTS_ROOTS
+#if defined(ORBIT_PS4)
+#define SHOTS_ROOTS {"/user/av_contents/photo", "/data/orbit/photos"}
+#else
+#define SHOTS_ROOTS {"/dev_hdd0/photo", "/dev_hdd0/PICTURE"}
+#endif
+#endif
 #ifndef PACKAGES_DIR
 #define PACKAGES_DIR "/dev_hdd0/packages"
 #endif
@@ -80,7 +88,8 @@ enum {
     EDIT_CH_TOPIC,
     EDIT_ROLE_NEW,
     EDIT_ROLE_RENAME,
-    EDIT_DISC_QUERY
+    EDIT_DISC_QUERY,
+    EDIT_PIC_CAPTION /* 1.4: text sent with a chat picture */
 };
 /* list dialogs */
 enum {
@@ -137,6 +146,7 @@ enum {
     LK_DISC_SORT,
     LK_DIR_INFO,
     LK_PIC_PREVIEW, /* 1.2: imported picture: preview, crop, use / cancel */
+    LK_CHAT_PIC,    /* 1.4: send a picture: screenshots / USB / phone */
     LK_SRV_LOOK,    /* 1.2: server appearance */
     LK_AUDIT,       /* 1.2: server appearance change log */
     LK_GAME,        /* 1.2.1: game menu (Games tab): servers / friends / communities */
@@ -472,6 +482,7 @@ static void kb_backspace(void) {
 }
 static void list_open(int kind, const char *title, int arg, int arg2);
 static void list_back(void);
+static void list_close(void);
 /* 1.2 profile pictures from a USB stick or a phone */
 #define USB_PICS 40
 static char usb_pics[USB_PICS][200];
@@ -501,7 +512,62 @@ static void usb_pics_scan(void) {
             closedir(h);
         }
 }
-/* 1.2: where an imported picture goes: own profile (gid -1) or a server icon */
+/* 1.4: screenshots and photos of the console, newest first */
+static int usb_pics_shots; /* the list shows console screenshots, not a USB stick */
+static void shots_add(const char *dir, int depth, long *when) {
+    DIR *h = opendir(dir);
+    if (!h)
+        return;
+    struct dirent *e;
+    while ((e = readdir(h))) {
+        if (e->d_name[0] == '.')
+            continue;
+        char path[200];
+        if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path))
+            continue;
+        struct stat st;
+        if (stat(path, &st))
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 2)
+                shots_add(path, depth + 1, when);
+            continue;
+        }
+        const char *dot = strrchr(e->d_name, '.');
+        if (!dot || (strcasecmp(dot, ".png") && strcasecmp(dot, ".jpg") && strcasecmp(dot, ".jpeg")))
+            continue;
+        int slot = usb_pic_count < USB_PICS ? usb_pic_count++ : -1;
+        if (slot < 0) { /* full: replace the oldest if this one is newer */
+            slot = 0;
+            for (int i = 1; i < USB_PICS; i++)
+                if (when[i] < when[slot])
+                    slot = i;
+            if (when[slot] >= (long)st.st_mtime)
+                continue;
+        }
+        orbit_copy(usb_pics[slot], sizeof(usb_pics[0]), path);
+        when[slot] = (long)st.st_mtime;
+    }
+    closedir(h);
+}
+static void shots_scan(void) {
+    static const char *roots[] = SHOTS_ROOTS;
+    long when[USB_PICS] = {0};
+    usb_pic_count = 0;
+    for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++)
+        shots_add(roots[r], 0, when);
+    for (int i = 1; i < usb_pic_count; i++) /* newest first */
+        for (int k = i; k > 0 && when[k] > when[k - 1]; k--) {
+            long t = when[k];
+            when[k] = when[k - 1];
+            when[k - 1] = t;
+            char p[200];
+            memcpy(p, usb_pics[k], sizeof(p));
+            memcpy(usb_pics[k], usb_pics[k - 1], sizeof(p));
+            memcpy(usb_pics[k - 1], p, sizeof(p));
+        }
+}
+/* 1.2: where an imported picture goes: own profile (gid -1), a server icon, or 1.4 the chat */
 static int pic_target_gid = -1, pic_target_link = -1;
 static void format_day(char *out, size_t cap, uint32_t t) {
     time_t tt = (time_t)t;
@@ -535,6 +601,25 @@ static void pic_wanted(const char *hash) {
 }
 static void anim_wanted(const char *hash) {
     app_anim_request(&application, hash);
+}
+/* 1.4: a chat picture on screen: from the host of the open conversation */
+static void img_wanted(const char *hash) {
+    const UiGroup *g = sel_group();
+    if (g)
+        app_img_request(&application, g->link, hash);
+}
+/* 1.4: start "send a picture" for the open text channel */
+static void chat_pic_open(void) {
+    const UiGroup *g = sel_group();
+    if (!g)
+        return;
+    if (!g->own && g->state != LINK_ONLINE) {
+        notice(T(T_PIC_NEED_ONLINE));
+        return;
+    }
+    pic_target_gid = IMPORT_CHAT;
+    pic_target_link = g->link;
+    list_open(LK_CHAT_PIC, T(T_CHAT_PIC), 0, 0);
 }
 /* 1.2: signed updates (see include/update.h); runs on its own thread, never installs anything */
 #define UPDATE_MANIFEST_URL "https://github.com/C2V4ZA/ORBIT/releases/latest/download/orbit-update.json"
@@ -665,6 +750,13 @@ static void kb_finish(int accept) {
             notice(T(T_NOT_SENT));
         else if (accept && n)
             local.reply_id = 0;
+        return;
+    }
+    if (edit == EDIT_PIC_CAPTION) { /* 1.4: send the prepared picture with these words */
+        if (accept && !app_send_picture(&application, v)) {
+            notice(T(T_PIC_SENDING));
+            list_close();
+        }
         return;
     }
     if (edit == EDIT_RELAY && accept && !n) {
@@ -982,13 +1074,25 @@ static void list_build(void) {
     local.list_note[0] = 0;
     local.preview_pic[0] = local.preview_anim[0] = 0;
     switch (kind) {
+    case LK_CHAT_PIC: /* 1.4 */
+        list_add(1, T(T_CHAT_PIC_SHOTS), T(T_CHAT_PIC_SHOTS_SUB), 0, 0);
+        list_add(2, T(T_PIC_USB), T(T_PIC_USB_SUB), 0, 0);
+        list_add(3, T(T_PIC_PHONE), T(T_PIC_PHONE_SUB), 0, 0);
+        orbit_copy(local.list_note, sizeof(local.list_note), T(T_CHAT_PIC_NOTE));
+        break;
     case LK_PIC_PREVIEW: /* 1.2 */
-        local.preview_square = state.import_target >= 0;
+        local.preview_square = state.import_target == IMPORT_CHAT ? 2 : state.import_target >= 0;
         if (state.import_state == IMPORT_WORKING || state.import_state == IMPORT_IDLE)
             list_add(-1, T(T_PREV_WORKING), NULL, LI_DISABLED, 0);
         else if (state.import_state == IMPORT_FAILED) {
             list_add(-1, import_error_text(state.import_err), NULL, LI_DISABLED | LI_DANGER, 0);
             list_add(3, T(T_PREV_CANCEL), NULL, 0, 0);
+        } else if (state.import_state == IMPORT_READY && state.import_target == IMPORT_CHAT) {
+            orbit_copy(local.preview_pic, sizeof(local.preview_pic), state.import_pic);
+            list_add(1, T(T_CHAT_PIC_SEND), NULL, 0, 0);
+            list_add(4, T(T_CHAT_PIC_CAPTION), NULL, 0, 0);
+            list_add(3, T(T_PREV_CANCEL), NULL, 0, 0);
+            orbit_copy(local.list_note, sizeof(local.list_note), T(T_CHAT_PIC_PRIVACY));
         } else if (state.import_state == IMPORT_READY) {
             static const int crops[3] = {T_CROP_CENTER, T_CROP_START, T_CROP_END};
             orbit_copy(local.preview_pic, sizeof(local.preview_pic), state.import_pic);
@@ -1151,6 +1255,10 @@ static void list_build(void) {
             list_add(4, T(T_MSG_DELETE), NULL, LI_DANGER, 0);
         if (alive && !m->mine && m->user >= 0 && g && g->kind == GK_SERVER)
             list_add(5, T(T_REPORT), NULL, 0, 0);
+        if (alive && m->img[0])
+            list_add(6, T(T_PIC_VIEW), NULL, 0, 0);
+        if (alive && m->img[0] && ui_pic_placeholder(m->text))
+            snprintf(local.list_note, sizeof(local.list_note), "%s", m->name);
         break;
     }
     case LK_REACT:
@@ -1199,7 +1307,7 @@ static void list_build(void) {
             list_add(i, name ? name + 1 : usb_pics[i], usb_pics[i], 0, 0);
         }
         if (!usb_pic_count)
-            orbit_copy(local.list_note, sizeof(local.list_note), T(T_PIC_NONE_USB));
+            orbit_copy(local.list_note, sizeof(local.list_note), T(usb_pics_shots ? T_CHAT_PIC_NONE : T_PIC_NONE_USB));
         break;
     case LK_PHONE_PIC: {
         if (!uploader && state.local_ip[0])
@@ -1886,6 +1994,10 @@ static void list_choose(void) {
             confirm(T(T_MSG_DELETE_Q), 9, m->id);
         else if (id == 5)
             list_open(LK_REPORT, T(T_REPORT_WHY), m->user, m->id);
+        else if (id == 6) {
+            orbit_copy(local.img_view, sizeof(local.img_view), m->img);
+            local.msg_mode = 0;
+        }
         return;
     }
     case LK_REACT: {
@@ -2179,7 +2291,30 @@ static void list_choose(void) {
             break;
         }
         return;
+    case LK_CHAT_PIC: /* 1.4 */
+        usb_pics_shots = id == 1;
+        if (id == 1) {
+            shots_scan();
+            list_open(LK_USB_PICS, T(T_CHAT_PIC_SHOTS), 0, 0);
+        } else if (id == 2) {
+            usb_pics_scan();
+            list_open(LK_USB_PICS, T(T_PIC_USB), 0, 0);
+        } else if (id == 3)
+            list_open(LK_PHONE_PIC, T(T_PIC_PHONE), 0, 0);
+        return;
     case LK_PIC_PREVIEW: /* 1.2 */
+        if (state.import_target == IMPORT_CHAT && state.import_state == IMPORT_READY && (id == 1 || id == 4)) {
+            if (id == 4) { /* 1.4: a few words with the picture */
+                keyboard(EDIT_PIC_CAPTION, T(T_CHAT_PIC_CAPTION), "", 768, 2);
+                return;
+            }
+            if (!app_send_picture(&application, "")) {
+                notice(T(T_PIC_SENDING));
+                sfx_play(SFX_SELECT);
+                list_close();
+            }
+            return;
+        }
         if (id == 1 && !app_import_confirm(&application)) {
             int anim = state.import_anim[0] != 0;
             notice(T(anim ? T_PREV_SENDING : T_PIC_SET));
@@ -2776,6 +2911,11 @@ static void action(unsigned b) {
         kb_input(b);
         return;
     }
+    if (local.img_view[0]) { /* 1.4: full-screen picture: any of these closes it */
+        if (b & (B_CIRCLE | B_CROSS | B_TRIANGLE | B_SQUARE))
+            local.img_view[0] = 0;
+        return;
+    }
     /* available everywhere: voice chat */
     if (b & B_R2)
         app_call_mute(&application);
@@ -2894,6 +3034,8 @@ static void action(unsigned b) {
             app_friend_op(&application, f->i, "friend_respond", 0);
         else if (local.reply_id || local.edit_id)
             local.reply_id = local.edit_id = 0;
+        else if (chat)
+            chat_pic_open(); /* 1.4: send a picture */
         else
             open_code();
     }
@@ -2968,7 +3110,8 @@ int main(void) {
                 app_set_relay(&application, relay, 0);
         }
         fclose(rf);
-    }
+    } else /* 1.4: the always-on ORBIT cloud relay (docs/CLOUD.md); the user's own choice still wins */
+        app_set_relay(&application, ORBIT_CLOUD_RELAY, 0);
     ui_set_blur(ORBIT_BLUR);
     ui_set_motion(ORBIT_MOTION);
     if (ui_init(ASSETDIR "/OrbitSans.ttf")) {
@@ -3028,6 +3171,7 @@ int main(void) {
     }
     ui_set_cover_dir(COVER_DIR); /* shows cached covers even when downloading is off */
     ui_pic_wanted = pic_wanted;
+    ui_img_wanted = img_wanted;
     ui_anim_wanted = anim_wanted;
     sfx_device_start(); /* UI sounds: own audio port; failure only means silence */
     local.page = state.profile ? PAGE_CHAT : PAGE_WELCOME;

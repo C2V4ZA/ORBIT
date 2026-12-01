@@ -5,6 +5,7 @@
 #include "avatar.h"
 #include "utf8copy.h"
 #include "anim.h"
+#include "chatimg.h"
 #include "i18n.h"
 #include "monocypher.h"
 #include "presence.h"
@@ -305,6 +306,8 @@ static cJSON *encode(const OrbitData *d) {
             cJSON_AddNumberToObject(v, "reply", m->reply);
             cJSON_AddNumberToObject(v, "flags", m->flags);
             cJSON_AddNumberToObject(v, "rev", m->rev);
+            if (m->img[0])
+                cJSON_AddStringToObject(v, "img", m->img);
             cJSON *re = cJSON_AddArrayToObject(v, "react");
             for (int r = 0; r < ORBIT_REACTIONS; r++)
                 cJSON_AddItemToArray(re, cJSON_CreateNumber(m->react[r]));
@@ -695,6 +698,8 @@ int orbit_store_open_lang(OrbitStore *s, const char *path, int lang) {
                 k++;
             }
             strcpy(m->text, body);
+            if (avatar_hash_valid(orbit_string(v, "img")))
+                orbit_copy(m->img, sizeof(m->img), orbit_string(v, "img"));
         }
     if (good) { /* 1.2 audit log */
         cJSON *na = cJSON_GetObjectItem(root, "next_audit");
@@ -912,6 +917,8 @@ static void message_json(cJSON *a, const OrbitStore *s, const OrbitMessage *m, i
         cJSON_AddNumberToObject(x, "ch", m->channel);
         cJSON_AddNumberToObject(x, "flags", m->flags);
         cJSON_AddNumberToObject(x, "rev", m->rev);
+        if (m->img[0] && !(m->flags & MF_DELETED))
+            cJSON_AddStringToObject(x, "img", m->img);
         cJSON_AddNumberToObject(x, "color", d->user[m->user].color);
         cJSON_AddNumberToObject(x, "avatar", d->user[m->user].avatar);
         if (d->user[m->user].pic[0])
@@ -1103,6 +1110,63 @@ static int anim_accept(OrbitStore *s, int uid, const char *h) {
             if (!bad) {
                 anim_free(&a);
                 bad = anim_save(dir, h, t->data, t->n);
+            }
+            free(t->data);
+            memset(t, 0, sizeof(*t));
+            return bad ? -1 : 0;
+        }
+    }
+    return -1;
+}
+/* 1.4: chat pictures. A picture is stored once per host (<path>.pics/<hash>.img) and removed
+ * when no message uses it any more (deleted, or overwritten by the message ring). */
+static int img_in_use(const OrbitData *d, const char *h, const OrbitMessage *except) {
+    for (int i = 0; i < ORBIT_MESSAGES; i++) {
+        const OrbitMessage *m = &d->message[i];
+        if (m != except && m->id && !(m->flags & MF_DELETED) && !strcmp(m->img, h))
+            return 1;
+    }
+    return 0;
+}
+static void img_drop(OrbitStore *s, OrbitMessage *m) {
+    if (!m->img[0])
+        return;
+    if (s->path[0] && !img_in_use(&s->data, m->img, m)) {
+        char path[600];
+        snprintf(path, sizeof(path), "%s.pics/%s.img", s->path, m->img);
+        remove(path);
+    }
+    m->img[0] = 0;
+}
+/* may this person fetch the picture? Only if a message they can read shows it. */
+static int img_visible(const OrbitData *d, const char *h, int uid) {
+    for (int i = 0; i < ORBIT_MESSAGES; i++) {
+        const OrbitMessage *m = &d->message[i];
+        if (!m->id || (m->flags & MF_DELETED) || strcmp(m->img, h) || m->group < 0 || m->group >= ORBIT_GROUPS)
+            continue;
+        const OrbitGroup *g = &d->group[m->group];
+        if (g->used && uid >= 0 && uid < ORBIT_USERS && (g->members & (UINT32_C(1) << uid)) &&
+            (g->kind == GK_DM || orbit_can_view(d, m->group, m->channel, uid)))
+            return 1;
+    }
+    return 0;
+}
+/* a picture: already stored here, or completely uploaded by this person (blob_put kind "img") */
+static int img_accept(OrbitStore *s, int uid, const char *h) {
+    char dir[530];
+    snprintf(dir, sizeof(dir), "%s.pics", s->path);
+    if (!s->path[0] || !avatar_hash_valid(h))
+        return -1;
+    if (chatimg_exists(dir, h))
+        return 0;
+    for (int i = 0; i < ORBIT_STAGED; i++) {
+        OrbitStaged *t = &s->staged[i];
+        if (t->data && t->user == uid && !strcmp(t->hash, h) && t->n == t->total) {
+            OrbitImage img;
+            int bad = chatimg_decode(t->data, t->n, h, &img) != IMG_OK;
+            if (!bad) {
+                image_free(&img);
+                bad = chatimg_save(dir, h, t->data, t->n);
             }
             free(t->data);
             memset(t, 0, sizeof(*t));
@@ -1645,7 +1709,8 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
             uint8_t *have;
             size_t hn;
             snprintf(dir, sizeof(dir), "%s.pics", s->path);
-            if (!anim_load(dir, h, &have, &hn)) {
+            int is_img = !strcmp(orbit_string(r, "kind"), "img");
+            if (!(is_img ? chatimg_load(dir, h, &have, &hn) : anim_load(dir, h, &have, &hn))) {
                 free(have);
                 cJSON *v = ok();
                 cJSON_AddNumberToObject(v, "have", (double)hn);
@@ -1697,6 +1762,29 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
     if (!strcmp(op, "pic")) {
         /* 1.2: a profile picture by name, only for names one of this host's people uses */
         const char *h = orbit_string(r, "hash");
+        if (!strcmp(orbit_string(r, "kind"), "img")) {
+            /* 1.4: a chat picture, in pieces, for people who can read a message showing it */
+            char dir[530];
+            snprintf(dir, sizeof(dir), "%s.pics", s->path);
+            uint8_t *blob;
+            size_t n;
+            int off = number(r, "offset", 0);
+            if (!avatar_hash_valid(h) || !img_visible(d, h, uid) || !s->path[0] || chatimg_load(dir, h, &blob, &n))
+                return fail(E_PIC);
+            cJSON *v = NULL;
+            if (off >= 0 && (size_t)off < n) {
+                size_t k = n - (size_t)off < ANIM_PIECE ? n - (size_t)off : ANIM_PIECE;
+                char *text = malloc(ANIM_PIECE / 3 * 4 + 8);
+                if (text && !avatar_b64_encode(text, ANIM_PIECE / 3 * 4 + 8, blob + off, k)) {
+                    v = ok();
+                    cJSON_AddStringToObject(v, "data", text);
+                    cJSON_AddNumberToObject(v, "total", (double)n);
+                }
+                free(text);
+            }
+            free(blob);
+            return v ? v : fail(E_PIC);
+        }
         int known = avatar_hash_valid(h) && pic_in_use(d, h);
         if (known && !strcmp(orbit_string(r, "kind"), "ani")) {
             /* 1.2: an animation, in pieces of at most ANIM_PIECE bytes */
@@ -2328,8 +2416,14 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         if (d->next_id >= 2147483600)
             return fail(E_COUNTER);
         int reply = number(r, "reply", 0);
+        const char *img = orbit_string(r, "img");
+        if (img[0] && img_accept(s, uid, img))
+            return fail(E_PIC);
         OrbitMessage *m = &d->message[d->next_id % ORBIT_MESSAGES];
+        img_drop(s, m); /* the ring overwrites the oldest message */
         memset(m, 0, sizeof(*m));
+        if (img[0])
+            orbit_copy(m->img, sizeof(m->img), img);
         m->id = d->next_id++;
         m->user = uid;
         m->group = gid;
@@ -2394,6 +2488,7 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         } else if (!strcmp(op, "remove_msg")) {
             if (m->user != uid && !(perms & P_DELETE))
                 return fail(E_NO_PERMISSION);
+            img_drop(s, m);
             m->flags |= MF_DELETED;
             memset(m->text, 0, sizeof(m->text));
             memset(m->react, 0, sizeof(m->react));

@@ -15,7 +15,7 @@
 
 **English** · [Deutsch](README-DE.md) · [Français](README-FR.md) · [Español](README-ES.md)
 
-[**⬇ Download ORBIT 1.3.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.3.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
+[**⬇ Download ORBIT 1.4.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -30,13 +30,34 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 
 - **No account, no password.** Each console signs in with its own secret key.
 - **No router settings, no PC.** ORBIT opens its own tunnel over the internet. The **Privacy Shield** (on by default) makes sure no other console ever connects to your own IP address.
-- **Your data stays on your consoles.** Every server lives on the PS3 or PS4 that created it. There is no ORBIT company server.
+- **Your data stays on your consoles.** Every server lives on the PS3 or PS4 that created it. The only exception is the official **ORBIT Lounge**, an always-on community server run by the ORBIT project (see below).
 - **Speaks your language.** 10 interface languages, chosen automatically from the system language.
 
 <div align="center">
 <img src="docs/screenshots/home.png" alt="ORBIT 1.3.0 Home: Spotlight with the game in the drive, friends online, messages and your servers" width="88%">
 <br><sub>ORBIT 1.3.0 Home – rendered by the app's own interface code with sample data.</sub>
 </div>
+
+## New in 1.4.0
+
+| | |
+|---|---|
+| **Pictures in chat** | Send screenshots and photos in any text channel or private chat: □ in the chat, pick a picture from the console's screenshot folder or a USB stick, add a caption if you like. Everyone in the channel sees it; ✕ › *View picture* opens it full screen |
+| **Privacy for pictures** | The original file never leaves your console: ORBIT redraws it (max. 640 × 360, no metadata, no location, no file name) and only sends that copy. Only members who can read the message can load it |
+| **Works out of the box over the internet** | ORBIT now uses the official ORBIT relay by default, so invitations work for everyone with the **Privacy Shield** on – no PC, no router settings |
+| **Discover worldwide** | The Discover list now comes from the official, signed ORBIT directory: public servers of PS3 and PS4 from everywhere, without setup |
+| **ORBIT Lounge – always online** | The official community server runs 24/7, even when every console is off. Join it in **Discover** or with the code `BQP2P-5ABTS-ZEAPZ-FL3GB` |
+| **Compatible** | 1.3 and 1.2 consoles still chat with 1.4: they see a short *[Picture]* text instead of the picture |
+
+<div align="center">
+<img src="docs/screenshots/chat-picture.png" alt="ORBIT 1.4.0: a picture in the chat" width="88%">
+<br><sub>A picture in the chat – rendered by ORBIT 1.4.0's own interface code with a drawn sample picture.</sub>
+</div>
+
+> [!NOTE]
+> **1.4.0 is a preview.** It was tested on the desktop (116 automated tests, including two consoles exchanging a picture and a picture sent over the internet through the ORBIT relay to the always-on server). It has not been tested on a real PS3 or PS4 yet. Please report problems in [Issues](https://github.com/C2V4ZA/ORBIT/issues).
+
+**Official ORBIT servers and your privacy:** the ORBIT relay only forwards encrypted connections; consoles never see each other's IP address. The Discover list only counts how many consoles opened it per day, with a key that changes every day – no IP addresses are stored. Want your own always-on server? See [docs/CLOUD.md](docs/CLOUD.md) (German).
 
 ## New in 1.3.0
 
@@ -55,7 +76,7 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 > **1.3.0 is a preview and has not been tested on a real PS3 or PS4 yet** (only on the desktop: 107 automated tests, sanitizers, fuzzing). It includes everything from 1.2.1, which was not released separately. Please report problems in [Issues](https://github.com/C2V4ZA/ORBIT/issues).
 
 ### PS4: install and background messages
-1. Install **ORBIT-PS4-1.3.0-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
+1. Install **ORBIT-PS4-1.4.0-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
 2. Background messages while you play (optional, experimental): needs **GoldHEN 2.3+** with *Load plugins* switched on. In ORBIT: **Settings › Notifications › Install background plugin**. ORBIT copies `orbit_notify.prx` to `/data/GoldHEN/plugins/` and adds one line under `[default]` in `/data/GoldHEN/plugins.ini` (a backup `plugins.ini.orbit-backup` is kept). *Remove background plugin* deletes exactly that line again. Active from the next game you start; every step is logged to `/data/orbit/plugin-log.txt`.
 
 ## New in 1.2.1
@@ -131,13 +152,13 @@ The Language page also lists the languages that are **not available yet** and sa
 
 Translations are plain UTF-8 files (`lang/<locale>.lang`). Every line is checked when ORBIT starts – placeholders must match English, so a broken translation can never crash the app. Want to help translate? `make build/orbit-lang`, then `build/orbit-lang template <locale>` gives you every English text to translate, and `build/orbit-lang check lang/<locale>.lang` shows completeness and any refused line.
 
-## Coming soon: 24/7 servers
+## 24/7 servers
 
-Today a server is only online while its host PS3 runs ORBIT. We are working on an **always-on ORBIT server**: communities will **stay online even when the host's PS3 is switched off** – messages, members and channels reachable around the clock. It will be optional; ORBIT keeps working PS3-to-PS3 as before.
+A normal server is online while its host console runs ORBIT. The official **ORBIT Lounge** is always online – messages, members and channels around the clock. You can run your own always-on ORBIT server on a small Linux server: [docs/CLOUD.md](docs/CLOUD.md) (German).
 
 ## Download & install
 
-1. Download **[Orbit-PS3-1.3.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.3.0)** (title ID `ORB000001`).
+1. Download **[Orbit-PS3-1.4.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0)** (title ID `ORB000001`).
 2. Copy it to a FAT32 USB stick and install it with the **Package Manager** on a PS3 running **CFW or HEN**.
 3. Start **Orbit Chat** from the Game column.
 
