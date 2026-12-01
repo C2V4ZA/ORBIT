@@ -14,7 +14,7 @@
 
 [English](README.md) · [Deutsch](README-DE.md) · [Français](README-FR.md) · **Español**
 
-[**⬇ Descargar ORBIT 1.5.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0) &nbsp;·&nbsp; [Instalación](docs/INSTALLATION.md) &nbsp;·&nbsp; [Funciones](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Cambios](CHANGELOG.md)
+[**⬇ Descargar ORBIT 1.5.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.1) &nbsp;·&nbsp; [Instalación](docs/INSTALLATION.md) &nbsp;·&nbsp; [Funciones](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Cambios](CHANGELOG.md)
 
 </div>
 
@@ -138,7 +138,7 @@ Desde la 1.5 cualquiera puede crear un **servidor 24/7** en ORBIT (Crear servido
 
 ## Descargar e instalar
 
-1. Descarga **[Orbit-PS3-1.5.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0)** (ID de título `ORB000001`).
+1. Descarga **[Orbit-PS3-1.5.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.1)** (ID de título `ORB000001`).
 2. Cópialo a un USB en FAT32 e instálalo con el **Package Manager** en una PS3 con **CFW o HEN**.
 3. Abre **Orbit Chat** desde la columna Juego.
 

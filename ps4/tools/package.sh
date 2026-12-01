@@ -41,7 +41,7 @@ set_sfo VERSION Utf8 8 "$(printf '%05.2f' "$(echo "$VERSION" | awk -F. '{print $
 ( cd "$P" && FILES="eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx $(find assets -type f | sort | tr '\n' ' ')" &&
   "$T/create-gp4" -out orbit.gp4 --content-id="$CONTENT_ID" --files "$FILES" > /dev/null && python3 ../../tools/fix_gp4.py orbit.gp4 )
 ( cd "$P" && "$T/PkgTool.Core" pkg_build orbit.gp4 .. > ../pkg.log )
-OUT="build/ORBIT-PS4-$VERSION-TEST.pkg"
+OUT="build/ORBIT-PS4-$VERSION.pkg"
 mv "build/$CONTENT_ID.pkg" "$OUT"
 "$T/PkgTool.Core" pkg_listentries "$OUT" > build/pkg-entries.txt
 "$T/PkgTool.Core" sfo_listentries "$SFO" > build/pkg-sfo.txt
