@@ -799,8 +799,12 @@ static void kb_finish(int accept) {
         break;
     }
     case EDIT_GROUP:
-        app_create_server(&application, v, local.list_arg2);
-        follow_selection = 1;
+        if (local.list_arg2 == 3) /* 1.5: the console joins it when the cloud has made it */
+            app_create_cloud_server(&application, v, 1);
+        else {
+            app_create_server(&application, v, local.list_arg2);
+            follow_selection = 1;
+        }
         break;
     case EDIT_INVITE:
         if (!app_join(&application, v)) {
@@ -1176,6 +1180,7 @@ static void list_build(void) {
         break;
     }
     case LK_CREATE:
+        list_add(3, T(T_CREATE_CLOUD), T(T_CREATE_CLOUD_SUB), 0, 0); /* 1.5: 24/7 on the ORBIT cloud */
         list_add(1, T(T_CREATE_TEMPLATE), T(T_CREATE_TEMPLATE_SUB), 0, 0);
         list_add(0, T(T_CREATE_SIMPLE), T(T_CREATE_SIMPLE_SUB), 0, 0);
         break;
@@ -3251,10 +3256,17 @@ int main(void) {
     }
     int last_lang = i18n_lang();
     int heard_notes = -1, heard_dm = -1;
-    int cover_ask_shown = 0;
+    int cover_ask_shown = 0, cloud_seen = CLOUD_IDLE;
     while (running) {
         sysUtilCheckCallback();
         app_snapshot(&application, &state);
+        if (state.cloud_state != cloud_seen) { /* 1.5: the new 24/7 server: open it */
+            cloud_seen = state.cloud_state;
+            if (cloud_seen == CLOUD_JOINED) {
+                local.page = PAGE_CHAT;
+                follow_selection = 1;
+            }
+        }
         sync_cursor();
         if (!cover_ask_shown && state.profile && !state.set.covers_asked && local.page == PAGE_CHAT) {
             cover_ask_shown = 1; /* 1.3: first start: official covers yes/no, explained */

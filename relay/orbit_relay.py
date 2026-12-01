@@ -17,6 +17,7 @@ import argparse, asyncio, hashlib, ipaddress, json, logging, os, re, secrets, ti
 HEX16 = re.compile(r'^[0-9a-f]{16}$')
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 MAX_HOSTS, MAX_PIPES, MAX_PER_IP = 1000, 4000, 64
+TRUSTED = set()  # --trust: own cloud hosts on this machine
 log = logging.getLogger('orbit-relay')
 LOG_IP = False  # Privacy Shield: no IP addresses in the log unless --log-ip
 
@@ -59,7 +60,7 @@ class Relay:
         # Tunnels (bore, playit) deliver every friend from one address: never limit those.
         try:
             local = not tunnel and (ipaddress.ip_address(ip).is_private or
-                                    ipaddress.ip_address(ip).is_loopback)
+                                    ipaddress.ip_address(ip).is_loopback or ip in TRUSTED)
         except ValueError:
             local = False
         if not local and not tunnel and self.per_ip.get(ip, 0) >= MAX_PER_IP:
@@ -303,6 +304,8 @@ async def main():
     ap.add_argument('--state', default='orbit-relay-owners.json')
     ap.add_argument('--quiet', action='store_true')
     ap.add_argument('--log', help='also write the log to this file')
+    ap.add_argument('--trust', action='append', default=[], metavar='IP',
+                    help='no per-address limit for this address (the machine running ORBIT cloud hosts)')
     ap.add_argument('--log-ip', action='store_true',
                     help='write IP addresses into the log (off by default: Privacy Shield)')
     ap.add_argument('--bore', metavar='SERVER',
@@ -312,6 +315,7 @@ async def main():
     args = ap.parse_args()
     global LOG_IP
     LOG_IP = args.log_ip
+    TRUSTED.update(args.trust)
     handlers = [logging.StreamHandler()]
     if args.log:
         handlers.append(logging.FileHandler(args.log, encoding='utf-8'))

@@ -85,6 +85,16 @@ def dird_status(path):
     return out
 
 
+def servers_status(port):
+    """1.5: the 24/7 servers of players (orbit_cloud_manager.py on this machine)"""
+    try:
+        import urllib.request
+        with urllib.request.urlopen('http://127.0.0.1:%d/v1/status' % port, timeout=3) as r:
+            return json.loads(r.read().decode())
+    except (OSError, ValueError):
+        return None
+
+
 def collect():
     r = relay_status(ARGS.relay_port)
     hour = time.strftime('%Y-%m-%d %H:00')
@@ -94,6 +104,7 @@ def collect():
     while len(HISTORY) > 72:
         del HISTORY[min(HISTORY)]
     return {'relay': r, 'cloud': cloud_status(ARGS.cloud), 'dird': dird_status(ARGS.dird),
+            'servers': servers_status(ARGS.servers_port),
             'time': time.strftime('%d.%m.%Y %H:%M:%S')}
 
 
@@ -120,6 +131,7 @@ def page(d):
     today = days[-1][1] if days else 0
     week = max((v for _, v in days[-7:]), default=0)
     cloud = d['cloud']
+    sv = d.get('servers')
     servers = cloud['servers'] if cloud else []
     members = sum(s['members'] for s in servers)
     online = sum(s['online'] for s in servers)
@@ -149,6 +161,11 @@ td,th{{padding:9px 12px;text-align:left;border-bottom:1px solid #232a47}} th{{co
 {tile(week, "bester Tag (7 Tage)", "höchste Tageszahl der letzten Woche")}
 {tile(members, "Mitglieder auf dem Cloud-Server", f"{online} gerade online")}
 {tile(d["relay"]["hosts"], "Konsolen am Relay", f'{d["relay"]["pipes"]} aktive Verbindungen')}
+</div>
+<h2>24/7-Server der Spieler</h2><div class="tiles">
+{tile(sv["servers"] if sv else "–", "24/7-Server", f'von maximal {sv["max"]} · {sv["running"]} laufen' if sv else "Manager nicht erreichbar")}
+{tile(f'{sv["ram_kb"] / 1024:.0f} MB' if sv else "–", "RAM zusammen", f'{sv["ram_kb"] / max(1, sv["running"]) / 1024:.1f} MB pro Server' if sv else "")}
+{tile(f'{sv["disk_kb"] / 1024:.1f} MB' if sv else "–", "Speicher zusammen", f'{sv["disk_kb"] / max(1, sv["servers"]):.0f} KB pro Server' if sv else "")}
 </div>
 <h2>ORBIT-Apps pro Tag (30 Tage)</h2>{bars(days, "Apps")}
 <h2>Konsolen am Relay pro Stunde (seit Dashboard-Start)</h2>{bars([(k[5:], v["hosts"]) for k, v in hours], "Konsolen")}
@@ -187,6 +204,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     global ARGS
     ap = argparse.ArgumentParser(description='ORBIT operator dashboard (127.0.0.1 only)')
+    ap.add_argument('--servers-port', type=int, default=8471)
     ap.add_argument('--port', type=int, default=8480)
     ap.add_argument('--relay-port', type=int, default=31400)
     ap.add_argument('--cloud', default='/var/lib/orbit-cloud')

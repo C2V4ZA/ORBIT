@@ -4,7 +4,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
-#define ORBIT_VERSION "1.4.1"
+#define ORBIT_VERSION "1.5.0"
 /* 1.3 crossplay: which console this build runs on (1 PS3, 2 PS4); sent with the profile and with
  * every public server listing, so Discover can show where a community is hosted */
 #ifdef ORBIT_PS4
@@ -192,6 +192,7 @@ typedef struct {
         char id[10], name[65];
     } playing[ORBIT_USERS];
     OrbitStaged staged[ORBIT_STAGED];
+    size_t img_quota; /* 1.5: max bytes of chat pictures kept (0 = no limit); oldest go first */
 } OrbitStore;
 typedef struct {
     int user, proto, local, counted;
@@ -263,6 +264,8 @@ int orbit_discover(const char tag[17], int port, const char *broadcast, char ip[
                    unsigned timeout_ms);
 /* own LAN address from the routing table (no packet sent); 0 = found, not loopback */
 int orbit_route_ip(const char *probe_ip, char ip[16]);
+/* 1.5: picture limit for stores opened from now on (bytes, 0 = none; cloud servers) */
+extern size_t orbit_img_quota_default;
 cJSON *orbit_exchange(OrbitLink *link, const cJSON *req);
 /* Plain TCP with timeouts (DNS names allowed). Returns a blocking socket or -1. */
 int orbit_tcp_connect(const char *host, int port, char *reason, size_t capacity);
@@ -283,6 +286,12 @@ OrbitLink *orbit_wrap_group(int fd, const char *code, char *reason, size_t capac
 #endif
 #define ORBIT_DIRECTORY_PUB "eb9182b1de1e55c4f6e240dfa5e4b28ae6d3b61362562f6100f8d55963e9717b"
 #define ORBIT_CLOUD_RELAY "81.88.23.210:31400"
+/* 1.5: 24/7 servers for everyone (tools/orbit_cloud_manager.py); consoles only by default */
+#if defined(__PPU__) || defined(ORBIT_PS4)
+#define ORBIT_CLOUD_SERVERS_URL "http://81.88.23.210:8471"
+#else
+#define ORBIT_CLOUD_SERVERS_URL ""
+#endif
 typedef struct OrbitRelayHost OrbitRelayHost;
 OrbitRelayHost *orbit_relay_host_start(const char *relay, const char server_id[17],
                                        const uint8_t key[32], OrbitStore *store, int local_port);

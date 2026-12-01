@@ -14,7 +14,7 @@
 
 [English](README.md) · [Deutsch](README-DE.md) · [Français](README-FR.md) · **Español**
 
-[**⬇ Descargar ORBIT 1.4.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1) &nbsp;·&nbsp; [Instalación](docs/INSTALLATION.md) &nbsp;·&nbsp; [Funciones](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Cambios](CHANGELOG.md)
+[**⬇ Descargar ORBIT 1.5.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0) &nbsp;·&nbsp; [Instalación](docs/INSTALLATION.md) &nbsp;·&nbsp; [Funciones](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Cambios](CHANGELOG.md)
 
 </div>
 
@@ -36,6 +36,10 @@ ORBIT es una aplicación homebrew independiente que lleva la comunicación moder
 <img src="docs/screenshots/languages/home-es.png" alt="ORBIT 1.3.0 en español: inicio con Spotlight, amigos en línea, mensajes y tus servidores" width="88%">
 <br><sub>Inicio de ORBIT 1.3.0, generado por el propio código de interfaz de la aplicación con datos de ejemplo.</sub>
 </div>
+
+## Novedades de la 1.5.0: servidores 24/7 para todos
+
+**Crear servidor › Servidor 24/7 (ORBIT Cloud)**: tu servidor funciona en el servidor de ORBIT y **sigue en línea aunque tu consola esté apagada**. Eres su admin, los canales se llaman en tu idioma, y funciona en PS3 y PS4. Es gratis y no necesita cuenta. Cada servidor es ligero (unos 8 MB de RAM, pocos KB en disco, imágenes de hasta 16 MB), para que muchos jugadores puedan tener uno. Los servidores en tu propia consola funcionan como antes.
 
 ## Novedades de la 1.4.0
 
@@ -130,11 +134,11 @@ La página de idioma también muestra los idiomas que **aún no están disponibl
 
 ## Servidores 24/7
 
-Un servidor normal está en línea mientras su consola anfitriona ejecuta ORBIT. El **ORBIT Lounge** oficial está siempre en línea: mensajes, miembros y canales a todas horas. Puedes tener tu propio servidor ORBIT permanente en un pequeño servidor Linux: [docs/CLOUD.md](docs/CLOUD.md) (en alemán).
+Desde la 1.5 cualquiera puede crear un **servidor 24/7** en ORBIT (Crear servidor › Servidor 24/7). Funciona en el servidor de ORBIT y está en línea a todas horas, aunque todas las consolas estén apagadas. El **ORBIT Lounge** oficial también está siempre en línea. Un servidor en una consola está en línea mientras esa consola ejecuta ORBIT. También puedes tener tu propia nube de ORBIT: [docs/CLOUD.md](docs/CLOUD.md) (en alemán).
 
 ## Descargar e instalar
 
-1. Descarga **[Orbit-PS3-1.4.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1)** (ID de título `ORB000001`).
+1. Descarga **[Orbit-PS3-1.5.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0)** (ID de título `ORB000001`).
 2. Cópialo a un USB en FAT32 e instálalo con el **Package Manager** en una PS3 con **CFW o HEN**.
 3. Abre **Orbit Chat** desde la columna Juego.
 

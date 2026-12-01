@@ -503,10 +503,12 @@ static void load_group_v2(OrbitGroup *g, const cJSON *v, int users, int lang) {
 int orbit_store_open(OrbitStore *s, const char *path) {
     return orbit_store_open_lang(s, path, LANG_DE);
 }
+size_t orbit_img_quota_default; /* 1.5: set by orbit-cloud before the app starts; 0 = no limit */
 int orbit_store_open_lang(OrbitStore *s, const char *path, int lang) {
     memset(s, 0, sizeof(*s));
     pthread_mutex_init(&s->mutex, NULL);
     s->lang = lang;
+    s->img_quota = orbit_img_quota_default;
     host_lang = lang;
     s->data.version = 2;
     s->data.next_id = 1;
@@ -1150,6 +1152,45 @@ static int img_visible(const OrbitData *d, const char *h, int uid) {
             return 1;
     }
     return 0;
+}
+/* 1.5: keep the pictures of this host under s->img_quota bytes (cloud servers): the pictures of
+ * the oldest messages are removed first; those messages keep their text. keep = the new one. */
+static void img_quota_trim(OrbitStore *s, const char *keep) {
+    OrbitData *d = &s->data;
+    if (!s->img_quota || !s->path[0])
+        return;
+    for (int guard = 0; guard < ORBIT_MESSAGES; guard++) {
+        size_t total = 0;
+        OrbitMessage *oldest = NULL;
+        for (int i = 0; i < ORBIT_MESSAGES; i++) {
+            OrbitMessage *m = &d->message[i];
+            if (!m->id || !m->img[0])
+                continue;
+            int seen = 0;
+            for (int j = 0; j < i && !seen; j++)
+                seen = d->message[j].id && !strcmp(d->message[j].img, m->img);
+            if (!seen) {
+                char path[600];
+                struct stat st;
+                snprintf(path, sizeof(path), "%s.pics/%s.img", s->path, m->img);
+                if (!stat(path, &st))
+                    total += (size_t)st.st_size;
+            }
+            if (strcmp(m->img, keep) && (!oldest || m->id < oldest->id))
+                oldest = m;
+        }
+        if (total <= s->img_quota || !oldest)
+            return;
+        char h[33], path[600];
+        orbit_copy(h, sizeof(h), oldest->img);
+        for (int i = 0; i < ORBIT_MESSAGES; i++)
+            if (!strcmp(d->message[i].img, h)) {
+                d->message[i].img[0] = 0;
+                d->message[i].rev = ++d->rev; /* consoles see the change */
+            }
+        snprintf(path, sizeof(path), "%s.pics/%s.img", s->path, h);
+        remove(path);
+    }
 }
 /* a picture: already stored here, or completely uploaded by this person (blob_put kind "img") */
 static int img_accept(OrbitStore *s, int uid, const char *h) {
@@ -2432,6 +2473,8 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         m->rev = ++d->rev;
         m->reply = find_message(d, gid, reply) ? (uint32_t)reply : 0;
         strcpy(m->text, body);
+        if (img[0])
+            img_quota_trim(s, img);
         sess->last_write = now;
         *changed = 1;
         cJSON *v = ok();

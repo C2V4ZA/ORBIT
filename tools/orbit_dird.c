@@ -389,6 +389,7 @@ static uint8_t usage_key[32];
 static int usage_today = -1, usage_count, usage_dirty;
 static uint32_t usage_saved;
 static const char *usage_path = "usage.json";
+static char trust_ip[64]; /* 1.5 --trust: the cloud hosts on this machine (no rate limit, not counted) */
 static void usage_save(void) {
     cJSON *root = NULL;
     FILE *f = fopen(usage_path, "rb");
@@ -487,7 +488,8 @@ static void serve(int fd, const struct sockaddr_storage *from) {
         buf[have] = 0;
         end = strstr(buf, "\r\n\r\n");
     }
-    if (!rate_ok(who)) {
+    int trusted = trust_ip[0] && !strcmp(addr, trust_ip);
+    if (!trusted && !rate_ok(who)) {
         fail(fd, 429, "rate");
         return;
     }
@@ -516,7 +518,8 @@ static void serve(int fd, const struct sockaddr_storage *from) {
     if (query)
         *query++ = 0;
     if (!strcmp(method, "GET") && !strcmp(path, "/v1/list")) {
-        usage_note(addr);
+        if (!trusted)
+            usage_note(addr);
         do_list(fd, query ? query : "");
     }
     else if (!strcmp(method, "POST") && !strcmp(path, "/v1/announce"))
@@ -560,6 +563,8 @@ int main(int argc, char **argv) {
             key_path = argv[++i];
         else if (!strcmp(argv[i], "--usage") && i + 1 < argc)
             usage_path = argv[++i];
+        else if (!strcmp(argv[i], "--trust") && i + 1 < argc)
+            snprintf(trust_ip, sizeof(trust_ip), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--allow-private"))
             allow_private = 1;
         else if (!strcmp(argv[i], "--print-pub"))

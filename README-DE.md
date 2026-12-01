@@ -14,7 +14,7 @@
 
 [English](README.md) · **Deutsch** · [Français](README-FR.md) · [Español](README-ES.md)
 
-[**⬇ ORBIT 1.4.1 herunterladen**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1) &nbsp;·&nbsp; [Anleitung](docs/Anleitung-DE.md) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Funktionen](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Änderungen](CHANGELOG.md)
+[**⬇ ORBIT 1.5.0 herunterladen**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0) &nbsp;·&nbsp; [Anleitung](docs/Anleitung-DE.md) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Funktionen](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Änderungen](CHANGELOG.md)
 
 </div>
 
@@ -36,6 +36,10 @@ ORBIT ist eine unabhängige Homebrew-App, die moderne Kommunikation auf die Play
 <img src="docs/screenshots/languages/home-de.png" alt="ORBIT 1.3.0 auf Deutsch: Startseite mit Spotlight, Freunden online, Nachrichten und deinen Servern" width="88%">
 <br><sub>Startseite von ORBIT 1.3.0 – gerendert vom echten Oberflächen-Code der App mit Beispieldaten.</sub>
 </div>
+
+## Neu in 1.5.0: 24/7-Server für alle
+
+**Server erstellen › 24/7-Server (ORBIT Cloud)**: Dein Server läuft auf dem ORBIT-Server und **bleibt online, auch wenn deine Konsole aus ist**. Du bist Admin, die Kanäle heißen in deiner Sprache, und das funktioniert auf PS3 und PS4. Es ist kostenlos und braucht kein Konto. Jeder Server ist sparsam (rund 8 MB RAM, wenige KB auf der Platte, Bilder bis 16 MB), damit viele Spieler einen haben können. Server auf deiner eigenen Konsole funktionieren wie bisher.
 
 ## Neu in 1.4.0
 
@@ -75,7 +79,7 @@ ORBIT ist eine unabhängige Homebrew-App, die moderne Kommunikation auf die Play
 > **1.3.0 ist eine Vorschau und wurde noch nicht auf einer echten PS3 oder PS4 getestet** (nur am PC: 107 automatische Tests, Sanitizer, Fuzzing). Enthält alles aus 1.2.1 (nicht einzeln veröffentlicht). Probleme bitte in [Issues](https://github.com/C2V4ZA/ORBIT/issues) melden.
 
 ### PS4: Installation und Hintergrund-Nachrichten
-1. **ORBIT-PS4-1.4.1-TEST.pkg** mit dem Paket-Installer von GoldHEN (oder Debug-Einstellungen › Package Installer) installieren.
+1. **ORBIT-PS4-1.5.0-TEST.pkg** mit dem Paket-Installer von GoldHEN (oder Debug-Einstellungen › Package Installer) installieren.
 2. Nachrichten beim Spielen (optional, experimentell): braucht **GoldHEN 2.3+** mit eingeschaltetem *Plugins laden*. In ORBIT: **Einstellungen › Benachrichtigungen › Hintergrund-Plugin installieren**. ORBIT kopiert `orbit_notify.prx` nach `/data/GoldHEN/plugins/` und fügt eine Zeile unter `[default]` in `/data/GoldHEN/plugins.ini` ein (Sicherung `plugins.ini.orbit-backup`). *Entfernen* löscht genau diese Zeile wieder. Aktiv ab dem nächsten Spielstart; Protokoll in `/data/orbit/plugin-log.txt`.
 
 ## Neu in 1.2.1
@@ -139,11 +143,11 @@ Die Sprachseite zeigt auch, welche Sprachen **noch nicht verfügbar** sind, und 
 
 ## 24/7-Server
 
-Ein normaler Server ist online, solange seine Gastgeber-Konsole ORBIT ausführt. Die offizielle **ORBIT Lounge** ist immer online – Nachrichten, Mitglieder und Kanäle rund um die Uhr. Einen eigenen Dauer-Server kannst du auf einem kleinen Linux-Server betreiben: [docs/CLOUD.md](docs/CLOUD.md).
+Seit 1.5 kann jeder in ORBIT einen **24/7-Server** erstellen (Server erstellen › 24/7-Server). Er läuft auf dem ORBIT-Server und ist rund um die Uhr online, auch wenn alle Konsolen aus sind. Die offizielle **ORBIT Lounge** ist ebenfalls immer online. Server auf einer Konsole sind online, solange diese Konsole ORBIT ausführt. Eine eigene ORBIT-Cloud kannst du auch betreiben: [docs/CLOUD.md](docs/CLOUD.md).
 
 ## Herunterladen & installieren
 
-1. **[Orbit-PS3-1.4.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1)** herunterladen (Titel-ID `ORB000001`).
+1. **[Orbit-PS3-1.5.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0)** herunterladen (Titel-ID `ORB000001`).
 2. Auf einen FAT32-USB-Stick kopieren und mit dem **Package Manager** auf einer PS3 mit **CFW oder HEN** installieren.
 3. **Orbit Chat** in der Spalte „Spiel“ starten.
 

@@ -244,6 +244,45 @@ int main(void) {
     }
     assert(!file_exists(path, hash));
     puts("PASS: when the message ring overwrites the message, its picture is removed too");
+    {   /* 1.5 picture limit of a cloud server: the oldest picture goes, its message stays */
+        OrbitImage p1, p2;
+        uint8_t *b1, *b2;
+        size_t n1, n2;
+        char h1[33], h2[33];
+        make_shot(&p1, 640, 360, 0);
+        make_shot(&p2, 640, 360, 0);
+        for (int i = 0; i < 640 * 60; i++)
+            p2.px[i] = 0xFFFF8800u; /* a different picture */
+        assert(chatimg_make(&p1, &b1, &n1, h1) == IMG_OK && chatimg_make(&p2, &b2, &n2, h2) == IMG_OK);
+        assert(strcmp(h1, h2));
+        s->img_quota = n1 > n2 ? n1 + n2 / 2 : n2 + n1 / 2; /* one fits, both do not */
+        put_pieces(s, &member, h1, b1, n1);
+        member.last_write = 0;
+        cJSON *a1 = send_msg(s, &member, "first shot", h1, 1);
+        int id1 = (int)cJSON_GetObjectItem(a1, "id")->valuedouble;
+        cJSON_Delete(a1);
+        assert(file_exists(path, h1));
+        put_pieces(s, &member, h2, b2, n2);
+        member.last_write = 0;
+        cJSON_Delete(send_msg(s, &member, "second shot", h2, 1));
+        assert(file_exists(path, h2) && !file_exists(path, h1));
+        char hq[80];
+        snprintf(hq, sizeof(hq), "{\"op\":\"history\",\"group\":0,\"after\":%d}", id1 - 1);
+        r = request(s, &owner, cJSON_Parse(hq), 1);
+        int found = 0;
+        const cJSON *x;
+        cJSON_ArrayForEach(x, cJSON_GetObjectItem(r, "messages")) if ((int)cJSON_GetObjectItem(x, "id")->valuedouble == id1) {
+            assert(!strcmp(orbit_string(x, "text"), "first shot") && !orbit_string(x, "img")[0]);
+            found = 1;
+        }
+        cJSON_Delete(r);
+        assert(found);
+        s->img_quota = 0;
+        free(b1), free(b2);
+        image_free(&p1), image_free(&p2);
+        printf("PASS: picture limit (%zu bytes): the oldest picture is removed, its message keeps the text\n",
+               n1 > n2 ? n1 + n2 / 2 : n2 + n1 / 2);
+    }
     orbit_store_close(s);
     free(s);
     free(blob);

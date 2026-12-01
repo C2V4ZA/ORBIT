@@ -5,12 +5,14 @@
  * through the ORBIT relay (normally the relay running on the same machine); its invitation codes
  * are relay codes, which every console accepts with the shield on.
  *
- *   orbit-cloud DATADIR RELAY_HOST:PORT [NAME]
+ *   orbit-cloud DATADIR RELAY_HOST:PORT [NAME [PORT [PICTURE_KB]]]
  *
  * Control: drop a file DATADIR/cmd/<anything>.cmd with one command line; the answer appears as
  * DATADIR/cmd/<anything>.out (tools/orbit-cloud-ctl does this). Commands:
  *   status                           identity, relay state, servers (id, members, name)
  *   create NAME / create-full NAME   new server (2 channels / community template)
+ *   create-for LANG full|simple NAME a player's 24/7 server: channel names in LANG; the first
+ *                                    person who joins becomes its Admin (orbit_cloud_manager.py)
  *   invite GID                       20-character invitation code for that server
  *   members GID                      members with user number and roles
  *   roles GID                        role numbers and names of that server
@@ -84,6 +86,45 @@ static int member_roles(int gid, int user) {
     return -1;
 }
 
+/* 1.5 claim: the first person who joins a server made with create-for becomes its Admin (the
+ * invitation code went only to the console that asked for the server). Kept in DATADIR/claim. */
+static int claim_gid = -1, claim_ticks;
+static char claim_path[600];
+static void save_claim(void) {
+    if (claim_gid < 0) {
+        unlink(claim_path);
+        return;
+    }
+    FILE *f = fopen(claim_path, "w");
+    if (f) {
+        fprintf(f, "%d\n", claim_gid);
+        fclose(f);
+    }
+}
+static void claim_tick(void) {
+    if (claim_gid < 0 || !own_group(claim_gid))
+        return;
+    app_want_members(&app, 0, claim_gid);
+    int gid = claim_gid;
+    if (!wait_ms(4000, members_ready, &gid))
+        return;
+    for (int i = 0; i < view.member_count; i++) {
+        if (view.members[i].user <= 0 || view.members[i].owner)
+            continue;
+        int now = view.members[i].roles;
+        cJSON *q = cJSON_CreateObject();
+        cJSON_AddStringToObject(q, "op", "member_roles");
+        cJSON_AddNumberToObject(q, "group", gid);
+        cJSON_AddNumberToObject(q, "user", view.members[i].user);
+        cJSON_AddNumberToObject(q, "roles", now | 1 << 1); /* role 1 = Admin */
+        app_job(&app, 0, q);
+        printf("claimed server %d by user %d\n", gid, view.members[i].user);
+        fflush(stdout);
+        claim_gid = -1;
+        save_claim();
+        return;
+    }
+}
 static void run(const char *line, FILE *out) {
     char cmd[32] = "", rest[400] = "";
     if (sscanf(line, "%31s %399[^\n]", cmd, rest) < 1)
@@ -97,6 +138,32 @@ static void run(const char *line, FILE *out) {
             if (g->own && g->kind == GK_SERVER)
                 fprintf(out, "server %d\tmembers %d\tonline %d\t%s\n", g->id, g->members, g->online, g->name);
         }
+        return;
+    }
+    if (!strcmp(cmd, "create-for")) { /* 1.5: a player's 24/7 server (orbit_cloud_manager.py) */
+        char lang[16] = "", kind[16] = "", name[200] = "";
+        if (sscanf(rest, "%15s %15s %199[^\n]", lang, kind, name) != 3 || !name[0]) {
+            fputs("ERROR usage: create-for LANG full|simple NAME\n", out);
+            return;
+        }
+        int l = i18n_find_locale(lang);
+        i18n_set(l >= 0 ? l : LANG_EN); /* channel names in the creator's language */
+        snprintf(wanted_name, sizeof(wanted_name), "%s", name);
+        int rc = app_create_server(&app, name, !strcmp(kind, "full"));
+        int ok = !rc && wait_ms(10000, server_named, NULL);
+        i18n_set(LANG_EN);
+        if (!ok) {
+            fprintf(out, "ERROR not created: %s\n", view.status);
+            return;
+        }
+        for (int i = 0; i < view.group_count; i++)
+            if (view.groups[i].own && view.groups[i].kind == GK_SERVER && !strcmp(view.groups[i].name, name)) {
+                claim_gid = view.groups[i].id;
+                save_claim();
+                fprintf(out, "OK server %d %s\n", claim_gid, name);
+                return;
+            }
+        fputs("ERROR not found after create\n", out);
         return;
     }
     if (!strcmp(cmd, "create") || !strcmp(cmd, "create-full")) {
@@ -411,10 +478,19 @@ int main(int argc, char **argv) {
         return probe(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
     }
     if (argc < 3) {
-        fprintf(stderr, "Usage: orbit-cloud DATADIR RELAY_HOST:PORT [NAME]\n");
+        fprintf(stderr, "Usage: orbit-cloud DATADIR RELAY_HOST:PORT [NAME [PORT [PICTURE_KB]]]\n");
         return 2;
     }
     const char *dir = argv[1], *relay = argv[2], *name = argc > 3 ? argv[3] : "ORBIT Cloud";
+    /* 1.5: several hosts on one machine (orbit_cloud_manager.py): own local port, picture limit */
+    int port = argc > 4 ? atoi(argv[4]) : ORBIT_PORT;
+    if (port < 1024 || port > 65535)
+        port = ORBIT_PORT;
+    if (argc > 5 && atol(argv[5]) > 0)
+        orbit_img_quota_default = (size_t)atol(argv[5]) * 1024;
+    const char *langs = getenv("ORBIT_LANG_DIR"); /* ru, uk, pl, nb-NO channel names */
+    if (langs && langs[0])
+        i18n_load_dir(langs);
     char cmdir[512];
     snprintf(cmdir, sizeof(cmdir), "%s/cmd", dir);
     mkdir(dir, 0700);
@@ -424,7 +500,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     i18n_set(LANG_EN);
     app_shield_default = 1; /* only relay connections reach this host */
-    if (app_start(&app, dir, "127.0.0.1", "255.0.0.0", "127.0.0.1", name, ORBIT_PORT)) {
+    if (app_start(&app, dir, "127.0.0.1", "255.0.0.0", "127.0.0.1", name, port)) {
         fprintf(stderr, "orbit-cloud: start failed\n");
         return 3;
     }
@@ -439,11 +515,20 @@ int main(int argc, char **argv) {
         s.dir_publish = 1;
         app_set_settings(&app, &s);
     }
-    printf("orbit-cloud ready (relay %s, commands in %s)\n", relay, cmdir);
+    snprintf(claim_path, sizeof(claim_path), "%s/claim", dir);
+    FILE *cf = fopen(claim_path, "r");
+    if (cf) {
+        if (fscanf(cf, "%d", &claim_gid) != 1)
+            claim_gid = -1;
+        fclose(cf);
+    }
+    printf("orbit-cloud ready (relay %s, port %d, commands in %s)\n", relay, port, cmdir);
     fflush(stdout);
     int last_online = -1;
     while (!stopped) {
         poll_commands(cmdir);
+        if (claim_gid >= 0 && ++claim_ticks % 6 == 0) /* about every 3 s */
+            claim_tick();
         snap();
         if (view.relay_online != last_online) {
             last_online = view.relay_online;

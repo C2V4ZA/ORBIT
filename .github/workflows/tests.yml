@@ -22,3 +22,6 @@ jobs:
 
       - name: Run the desktop test suite
         run: make test MBED="$PWD/mbedtls-2.28.10"
+
+      - name: 24/7 servers end-to-end (relay + cloud manager + console)
+        run: MBED="$PWD/mbedtls-2.28.10" bash tools/test_cloud.sh

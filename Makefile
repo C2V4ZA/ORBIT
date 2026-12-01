@@ -121,7 +121,7 @@ build/test-update: $(CORE) tests/test_update.c | build
 	$(CC) $(CFLAGS) -I$(MBED)/include $^ $(HOSTLIBS) -o $@ -lm
 # always-on meeting point for a Linux server (docs/CLOUD.md)
 build/orbit-cloud: $(CORE) src/notify_core.c src/app.c src/voice_host.c tools/orbit_cloud.c | build
-	$(CC) $(CFLAGS) -I$(MBED)/include $^ $(HOSTLIBS) -o $@ -lm
+	$(CC) $(CFLAGS) -DAPP_LINKS=2 -I$(MBED)/include $^ $(HOSTLIBS) -o $@ -lm
 # 1.2: public community directory service (local use / tests only, see include/directory.h)
 build/orbit-dird: tools/orbit_dird.c src/directory.c src/platform.c src/i18n.c vendor/cJSON.c vendor/monocypher.c | build
 	$(CC) $(CFLAGS) $^ -o $@ -lm
@@ -155,6 +155,9 @@ build/fuzz: $(CORE) tests/fuzz/fuzz.c | build
 fuzz: build/fuzz
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 ./build/fuzz all $(FUZZ_ITER)
 .PHONY: fuzz
+# 1.5: 24/7 servers end-to-end (tools/test_cloud.sh starts relay + manager)
+build/test-cloud: $(CORE) src/app.c src/voice_host.c tests/test_cloud.c | build
+	$(CC) $(CFLAGS) -I$(MBED)/include $^ $(HOSTLIBS) -o $@ -lm
 # 1.4: pictures in chat
 build/test-chatimg: $(CORE) tests/test_chatimg.c | build
 	$(CC) $(CFLAGS) -I$(MBED)/include $^ $(HOSTLIBS) -o $@ -lm

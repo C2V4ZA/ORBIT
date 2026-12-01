@@ -2,6 +2,24 @@
 
 All public releases of ORBIT. Downloads: [Releases](https://github.com/C2V4ZA/ORBIT/releases).
 
+## [1.5.0] — 24/7 servers for everyone · preview
+
+Preview build: tested on the desktop (118 automated tests plus a 24/7 end-to-end run: relay, cloud manager and a console) and live on the ORBIT server. **Not yet tested on a real PS3 or PS4.**
+
+### Added
+- **24/7 servers (PS3 and PS4).** *Create server › 24/7 server (ORBIT Cloud)* asks the ORBIT cloud for a server and joins it at once:
+  - The server runs on the ORBIT server and stays online when every console is off.
+  - The person who creates it becomes **Admin**.
+  - Channels are named in the console's language.
+  - Joining goes through the ORBIT relay with the Privacy Shield on.
+- **Small footprint per server.** Each 24/7 server is its own small host: about 8 MB RAM (the headless build keeps only 2 connection slots instead of 16) and a few KB on disk.
+- **Picture limit per server.** 16 MB per 24/7 server. When it is full, the oldest pictures are removed and their messages keep their text.
+- **Fair use.** At most 3 new 24/7 servers per internet connection and day (counted with a daily random key, no IP addresses stored). Servers nobody joined within a day are removed.
+- **Operator tools.** `orbit_cloud_manager.py` (start, restart after a crash, clean-up), `orbit-servers-ctl` (list, manage, remove) and dashboard tiles for number, RAM and disk of all 24/7 servers ([docs/CLOUD.md](docs/CLOUD.md), German).
+
+### Changed
+- Relay and directory service accept a `--trust` address, so the cloud hosts on the same machine are not limited by the per-address limits.
+
 ## [1.4.1] — "Offline" fix · preview
 
 ### Fixed

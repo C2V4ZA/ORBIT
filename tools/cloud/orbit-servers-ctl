@@ -1,0 +1,32 @@
+#!/bin/bash
+# orbit-servers-ctl: the 24/7 servers of players (tools/orbit_cloud_manager.py)
+#   sudo orbit-servers-ctl list              number, server name, members, RAM, disk
+#   sudo orbit-servers-ctl ID COMMAND ...    any orbit-ctl command for that server's host,
+#                                            e.g. "3 members 1" or "3 read 1"
+#   sudo orbit-servers-ctl remove ID         delete that 24/7 server for good
+set -e
+ROOT=/var/lib/orbit-servers
+cd /
+[ $# -ge 1 ] || { sed -n 2,6p "$0"; exit 2; }
+if [ "$1" = list ]; then
+    for d in $(sudo -u orbit find "$ROOT" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+' | sort -V); do
+        id=$(basename "$d")
+        pid=$(pgrep -f "orbit-cloud $d " | head -1 || true)
+        ram=$([ -n "$pid" ] && awk '/VmRSS/{printf "%.1f MB", $2/1024}' /proc/$pid/status || echo "stopped")
+        disk=$(sudo du -sk "$d" | cut -f1)
+        info=$(ORBIT_CLOUD_DIR=$d orbit-ctl status 2>/dev/null | grep -P '^server\t' | cut -f2- | tr '\t' ' ' || true)
+        echo "$id  ${info:-?}  | $ram, ${disk} KB"
+    done
+    exit 0
+fi
+if [ "$1" = remove ]; then
+    [[ "$2" =~ ^[0-9]+$ ]] || { echo "usage: orbit-servers-ctl remove ID"; exit 2; }
+    sudo -u orbit install -d -m 700 "$ROOT/remove"
+    sudo -u orbit touch "$ROOT/remove/$2"
+    echo "server $2 is removed within a few seconds"
+    exit 0
+fi
+[[ "$1" =~ ^[0-9]+$ ]] || { sed -n 2,6p "$0"; exit 2; }
+id=$1
+shift
+ORBIT_CLOUD_DIR=$ROOT/$id exec orbit-ctl "$@"

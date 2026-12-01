@@ -2897,6 +2897,7 @@ int app_start(OrbitApp *a, const char *dir, const char *ip, const char *netmask,
     a->selected_channel = -1;
     a->changed = 1;
     a->net = NET_CHECKING;
+    orbit_copy(a->cloud_url, sizeof(a->cloud_url), ORBIT_CLOUD_SERVERS_URL);
     a->set.lang_auto = 1;
     a->set.lang = i18n_lang();
     a->set.notify = (1 << N_COUNT) - 1;
@@ -3006,6 +3007,10 @@ void app_stop(OrbitApp *a) {
     if (a->dir_joinable) {
         a->dir_joinable = 0;
         pthread_join(a->dir_thread, NULL);
+    }
+    if (a->cloud_thread_used) {
+        a->cloud_thread_used = 0;
+        pthread_join(a->cloud_thread, NULL);
     }
     if (a->import_thread_used) {
         a->import_thread_used = 0;
@@ -3131,6 +3136,7 @@ void app_snapshot(OrbitApp *a, UiState *s) {
     s->sent_count = a->sent_count;
     s->pic_gen = a->pic_gen;
     s->import_state = a->import_state;
+    s->cloud_state = a->cloud_state;
     s->import_err = a->import_err;
     s->import_target = a->import_target;
     s->import_anchor = a->import_anchor;
@@ -3376,6 +3382,90 @@ int app_create_server(OrbitApp *a, const char *name, int with_template) {
         cJSON_AddItemToArray(chs, x);
     }
     return queue(a, 0, q);
+}
+/* ---------- 1.5 24/7 servers on the ORBIT cloud ---------- */
+void app_set_cloud_url(OrbitApp *a, const char *url) {
+    LOCK(a);
+    orbit_copy(a->cloud_url, sizeof(a->cloud_url), url ? url : "");
+    UNLOCK(a);
+}
+static void *cloud_main(void *arg) {
+    OrbitApp *a = arg;
+    LOCK(a);
+    char url[160], name[65];
+    snprintf(url, sizeof(url), "%s/v1/create", a->cloud_url);
+    orbit_copy(name, sizeof(name), a->cloud_name);
+    int full = a->cloud_full;
+    UNLOCK(a);
+    const OrbitLocale *loc = i18n_locale(i18n_lang());
+    cJSON *q = cJSON_CreateObject();
+    cJSON_AddStringToObject(q, "name", name);
+    cJSON_AddStringToObject(q, "lang", loc && loc->id ? loc->id : "en");
+    cJSON_AddBoolToObject(q, "full", full);
+    char *body = cJSON_PrintUnformatted(q);
+    cJSON_Delete(q);
+    char reply[1024];
+    size_t n = 0;
+    int rc = body ? http_post(url, body, strlen(body), reply, sizeof(reply) - 1, &n) : -1;
+    free(body);
+    int err = T_CLOUD_E_FAILED;
+    char code[ORBIT_INVITE_TEXT] = "";
+    if (!rc) {
+        reply[n < sizeof(reply) ? n : sizeof(reply) - 1] = 0;
+        cJSON *r = cJSON_Parse(reply);
+        if (r && cJSON_IsTrue(cJSON_GetObjectItem(r, "ok")))
+            orbit_copy(code, sizeof(code), orbit_string(r, "invite"));
+        else if (r) {
+            const char *e = orbit_string(r, "error");
+            err = !strcmp(e, "full")    ? T_CLOUD_E_FULL
+                  : !strcmp(e, "limit") ? T_CLOUD_E_LIMIT
+                  : !strcmp(e, "name")  ? T_E_SERVER_NAME
+                                        : T_CLOUD_E_FAILED;
+        }
+        cJSON_Delete(r);
+    } else
+        err = T_CLOUD_E_OFFLINE;
+    int ok = code[0] && !app_join(a, code);
+    LOCK(a);
+    a->cloud_state = ok ? CLOUD_JOINED : CLOUD_FAILED;
+    a->cloud_running = 0;
+    if (!ok)
+        notice_locked(a, T(err));
+    a->changed++;
+    UNLOCK(a);
+    return NULL;
+}
+int app_create_cloud_server(OrbitApp *a, const char *name, int with_template) {
+    if (!orbit_text_valid(name, 1, 64)) {
+        app_notice(a, T(T_E_SERVER_NAME));
+        return -1;
+    }
+    LOCK(a);
+    if (!a->cloud_url[0] || a->cloud_running) {
+        if (!a->cloud_url[0])
+            notice_locked(a, T(T_CLOUD_E_OFFLINE));
+        UNLOCK(a);
+        return -1;
+    }
+    if (a->cloud_thread_used) { /* the previous request has finished: collect it */
+        pthread_join(a->cloud_thread, NULL);
+        a->cloud_thread_used = 0;
+    }
+    orbit_copy(a->cloud_name, sizeof(a->cloud_name), name);
+    a->cloud_full = with_template;
+    a->cloud_state = CLOUD_WORKING;
+    a->cloud_running = 1;
+    notice_locked(a, T(T_CLOUD_CREATING));
+    if (pthread_create(&a->cloud_thread, NULL, cloud_main, a)) {
+        a->cloud_state = CLOUD_FAILED;
+        a->cloud_running = 0;
+        UNLOCK(a);
+        return -1;
+    }
+    a->cloud_thread_used = 1;
+    a->changed++;
+    UNLOCK(a);
+    return 0;
 }
 int app_send_reply(OrbitApp *a, const char *text, int reply) {
     int link, gid;

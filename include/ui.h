@@ -7,7 +7,9 @@
 #include "image.h"
 #define UI_GROUPS 64
 #define UI_MESSAGES 80
+#ifndef APP_LINKS /* 1.5: the headless cloud host is built with fewer (orbit-cloud) */
 #define APP_LINKS 16
+#endif
 #define CALL_PEOPLE 12
 #define UI_NOTES 24
 #define UI_OUTBOX 32
@@ -212,6 +214,7 @@ typedef struct {
     int dir_filter, dir_sort, dir_total; /* dir_total: communities before search/filter */
     int dir_central;  /* 1.2: public directory: 0 not set up, 1 set up, 2 reached, 3 unreachable */
     int dir_listed;   /* own open servers currently listed there */
+    int cloud_state;  /* 1.5 24/7 server: CLOUD_* */
     char dir_host[64];
 } UiState;
 struct OrbitApp;
@@ -263,6 +266,10 @@ typedef struct OrbitApp {
         cJSON *then; /* sent when the host has every piece */
     } upl[4];
     int import_state, import_err, import_target, import_link, import_running, import_thread_used, import_anchor;
+    /* 1.5: 24/7 server on the ORBIT cloud (orbit_cloud_manager.py) */
+    int cloud_state, cloud_running, cloud_thread_used, cloud_full;
+    pthread_t cloud_thread;
+    char cloud_url[128], cloud_name[65];
     pthread_t import_thread;
     uint8_t *import_src; /* the user's file, kept until confirm/cancel (re-cropping) */
     size_t import_n;
@@ -422,6 +429,11 @@ int app_group_dm(OrbitApp *app, const int *friends, int count);
 void app_friend_code(OrbitApp *app); /* refresh this console's friend code */
 /* 1.0: servers */
 int app_create_server(OrbitApp *app, const char *name, int with_template);
+/* 1.5: ask the ORBIT cloud for a 24/7 server and join it (the joining console becomes Admin).
+ * Runs in the background; state.cloud_state follows it. */
+enum { CLOUD_IDLE, CLOUD_WORKING, CLOUD_JOINED, CLOUD_FAILED };
+int app_create_cloud_server(OrbitApp *app, const char *name, int with_template);
+void app_set_cloud_url(OrbitApp *app, const char *url); /* "" = not available */
 void app_want_members(OrbitApp *app, int link, int group);
 void app_browse(OrbitApp *app);
 int app_join_public(OrbitApp *app, int index);

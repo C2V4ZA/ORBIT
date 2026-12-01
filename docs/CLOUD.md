@@ -64,8 +64,35 @@ Kopien 14 Tage.
 Den Quellcode als tar hochladen, nach /opt/orbit/src entpacken und
 `sudo bash orbit-ps3/tools/cloud/install.sh 81.88.23.210` ausführen. Die Daten bleiben erhalten.
 
+## 24/7-Server für alle Spieler (ab 1.5)
+In der App: **Server erstellen › 24/7-Server (ORBIT Cloud)**. Die Konsole fragt den Dienst
+`orbit-servers` (Port 8471) nach einem Server. Der Dienst startet dafür einen eigenen kleinen
+`orbit-cloud`-Host, erstellt den Server mit Kanalnamen in der Sprache der Konsole und gibt den
+Einladungscode zurück. Die Konsole tritt sofort bei, und wer zuerst beitritt, wird **Admin**.
+Danach bleibt der Server online, auch wenn alle Konsolen aus sind.
+
+Sparsam:
+* **RAM:** etwa 8 MB pro Server, weil der Host ohne Bedienoberfläche nur 2 Verbindungsplätze hat.
+* **Platte:** ein neuer Server belegt rund 10–50 KB. Bilder sind auf **16 MB pro Server** begrenzt;
+  ist das Limit voll, verschwinden die ältesten Bilder, ihre Nachrichten bleiben mit Text stehen.
+  `host.log` wird ab 64 KB geleert.
+* **Grenzen:** höchstens 200 Server, 3 neue pro Internetanschluss und Tag (gezählt mit einem
+  täglich neuen Zufallsschlüssel, keine IP-Adressen gespeichert). Server, denen innerhalb eines
+  Tages niemand beitritt, werden gelöscht.
+
+Verwalten:
+```
+sudo orbit-servers-ctl list            # Nummer, Name, Mitglieder, RAM, Platte
+sudo orbit-servers-ctl 3 members 1     # jeder orbit-ctl-Befehl für Server Nummer 3
+sudo orbit-servers-ctl remove 3        # Server 3 endgültig löschen (z. B. bei Missbrauch)
+```
+Das Dashboard zeigt Anzahl, RAM und Platte zusammen. Das tägliche Backup enthält auch
+`/var/lib/orbit-servers`.
+
 ## Grenzen
 * Ein Cloud-Host kennt höchstens 32 verschiedene Nutzer insgesamt (ORBIT_USERS, wie eine PS3).
-  Für mehr: eine zweite Instanz mit eigenem Datenordner und Port.
+  Das gilt auch für jeden 24/7-Server.
+* Bestehende Server auf einer Konsole ziehen nicht automatisch in die Cloud um; für 24/7 einen
+  neuen 24/7-Server erstellen.
 * orbit-dird arbeitet einen Abruf nach dem anderen ab. Bei sehr vielen Nutzern gehört ein
   TLS-Proxy davor.

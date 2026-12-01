@@ -15,7 +15,7 @@
 
 **English** · [Deutsch](README-DE.md) · [Français](README-FR.md) · [Español](README-ES.md)
 
-[**⬇ Download ORBIT 1.4.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
+[**⬇ Download ORBIT 1.5.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -37,6 +37,10 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 <img src="docs/screenshots/home.png" alt="ORBIT 1.3.0 Home: Spotlight with the game in the drive, friends online, messages and your servers" width="88%">
 <br><sub>ORBIT 1.3.0 Home – rendered by the app's own interface code with sample data.</sub>
 </div>
+
+## New in 1.5.0: 24/7 servers for everyone
+
+**Create server › 24/7 server (ORBIT Cloud)** – your server runs on the ORBIT server and **stays online even when your console is off**. You are its Admin, the channels are named in your language, and it works on PS3 and PS4. It is free and needs no account. Each server is kept small (about 8 MB RAM, a few KB on disk, pictures up to 16 MB), so many players can have one. Servers on your own console work exactly as before.
 
 ## New in 1.4.0
 
@@ -76,7 +80,7 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 > **1.3.0 is a preview and has not been tested on a real PS3 or PS4 yet** (only on the desktop: 107 automated tests, sanitizers, fuzzing). It includes everything from 1.2.1, which was not released separately. Please report problems in [Issues](https://github.com/C2V4ZA/ORBIT/issues).
 
 ### PS4: install and background messages
-1. Install **ORBIT-PS4-1.4.1-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
+1. Install **ORBIT-PS4-1.5.0-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
 2. Background messages while you play (optional, experimental): needs **GoldHEN 2.3+** with *Load plugins* switched on. In ORBIT: **Settings › Notifications › Install background plugin**. ORBIT copies `orbit_notify.prx` to `/data/GoldHEN/plugins/` and adds one line under `[default]` in `/data/GoldHEN/plugins.ini` (a backup `plugins.ini.orbit-backup` is kept). *Remove background plugin* deletes exactly that line again. Active from the next game you start; every step is logged to `/data/orbit/plugin-log.txt`.
 
 ## New in 1.2.1
@@ -154,11 +158,11 @@ Translations are plain UTF-8 files (`lang/<locale>.lang`). Every line is checked
 
 ## 24/7 servers
 
-A normal server is online while its host console runs ORBIT. The official **ORBIT Lounge** is always online – messages, members and channels around the clock. You can run your own always-on ORBIT server on a small Linux server: [docs/CLOUD.md](docs/CLOUD.md) (German).
+Since 1.5 anyone can create a **24/7 server** in ORBIT (Create server › 24/7 server). It runs on the ORBIT server and stays online around the clock, also when every console is off. The official **ORBIT Lounge** is always online too. Servers on a console are online while that console runs ORBIT. You can also run your own ORBIT cloud: [docs/CLOUD.md](docs/CLOUD.md) (German).
 
 ## Download & install
 
-1. Download **[Orbit-PS3-1.4.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1)** (title ID `ORB000001`).
+1. Download **[Orbit-PS3-1.5.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0)** (title ID `ORB000001`).
 2. Copy it to a FAT32 USB stick and install it with the **Package Manager** on a PS3 running **CFW or HEN**.
 3. Start **Orbit Chat** from the Game column.
 
