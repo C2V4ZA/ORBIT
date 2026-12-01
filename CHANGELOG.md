@@ -2,6 +2,12 @@
 
 All public releases of ORBIT. Downloads: [Releases](https://github.com/C2V4ZA/ORBIT/releases).
 
+## [1.4.1] — "Offline" fix · preview
+
+### Fixed
+- **"Offline" although the console is online** (reported on a PS4): when the system did not report the console's LAN address, ORBIT showed `127.0.0.1` and *Offline* even with a working relay or tunnel. ORBIT now finds the address itself (from the routing table, no data sent), and a working relay or tunnel always counts as *Internet*.
+- **Stuck at "Internet tunnel: starting …"**: the free bore.pub tunnel that ORBIT 1.3 relies on is currently unreachable. 1.4.x does not need it: it connects through the official ORBIT relay. **If you are on 1.3, please update.**
+
 ## [1.4.0] — Pictures in chat & always-on ORBIT · preview
 
 Preview build: tested on the desktop (116 automated tests, including two complete apps exchanging a chat picture, and a picture sent over the internet with the Privacy Shield on, through the ORBIT relay to the always-on server and loaded back). **Not yet tested on a real PS3 or PS4.** PS3 and PS4 builds come from the same code.

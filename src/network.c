@@ -823,6 +823,32 @@ static int udp_socket(int port, int broadcast) {
     }
     return fd;
 }
+/* 1.4.1: the console's own LAN address when the system does not report it (seen on a PS4 whose
+ * network-control library gave nothing): a UDP socket "connected" to an internet address gets
+ * the outgoing interface address from the system. No packet is sent. */
+int orbit_route_ip(const char *probe_ip, char ip[16]) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons(53);
+#if defined(__PPU__) || defined(ORBIT_PS4)
+    to.sin_len = sizeof(to);
+#endif
+    int rc = -1;
+    if (inet_pton(AF_INET, probe_ip, &to.sin_addr) == 1 && !connect(fd, (struct sockaddr *)&to, sizeof(to))) {
+        struct sockaddr_in me;
+        socklen_t len = sizeof(me);
+        memset(&me, 0, sizeof(me));
+        if (!getsockname(fd, (struct sockaddr *)&me, &len) && me.sin_addr.s_addr &&
+            (ntohl(me.sin_addr.s_addr) >> 24) != 127 && inet_ntop(AF_INET, &me.sin_addr, ip, 16))
+            rc = 0;
+    }
+    CLOSE(fd);
+    return rc;
+}
 int orbit_discover(const char tag[17], int port, const char *broadcast, char ip[16],
                    unsigned timeout_ms) {
     int fd = udp_socket(0, 1);

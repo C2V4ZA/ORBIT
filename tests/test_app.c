@@ -232,6 +232,15 @@ int main(void) {
         assert(!orbit_invite_decode(invite, &rip, &rport, rcode) && rip == 0x7f000001 &&
                rport == (ORBIT_INVITE_RELAY | atoi(strchr(relay, ':') + 1)));
         assert(strstr(view.invite_scope, "Vermittler"));
+        /* 1.4.1: own LAN address unknown (127.0.0.1) but the relay works: "Internet", not "Offline" */
+        int net_ok = 0;
+        for (int t = 0; t < 100 && !net_ok; t++) {
+            view.revision = 0;
+            app_snapshot(&A, &view);
+            net_ok = view.net == NET_INTERNET;
+            usleep(100000);
+        }
+        assert(net_ok);
     }
     assert(!app_join(&B, invite));
     assert(wait_for(&B, friend_group_online, 15000));

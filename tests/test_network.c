@@ -15,6 +15,15 @@ static cJSON *ask(OrbitLink *l, const char *json, int ok) {
 }
 #define ASK(l, q, ok) cJSON_Delete(ask(l, q, ok))
 int main(void) {
+    {   /* 1.4.1: own LAN address without the system network library (routing table) */
+        char rip[16] = "";
+        assert(orbit_route_ip("not-an-ip", rip));
+        if (!orbit_route_ip("81.88.23.210", rip)) {
+            assert(strncmp(rip, "127.", 4) && strchr(rip, '.'));
+            printf("PASS: own LAN address from the routing table: %s\n", rip);
+        } else
+            puts("SKIP: no route to the internet for the LAN address check");
+    }
     OrbitStore *store = calloc(1, sizeof(*store));
     assert(!orbit_store_open(store, NULL));
     uint8_t key[32], wrong[32];

@@ -269,8 +269,9 @@ static void callback(u64 status, u64 param, void *user) {
 static int netinfo(char ip[16], char mask[16], char gw[16]) {
     union net_ctl_info info;
     memset(&info, 0, sizeof(info));
-    if (netCtlGetInfo(NET_CTL_INFO_IP_ADDRESS, &info))
-        return -1;
+    if (netCtlGetInfo(NET_CTL_INFO_IP_ADDRESS, &info) || !info.ip_address[0] ||
+        !strncmp(info.ip_address, "127.", 4)) /* 1.4.1: system gave nothing: ask the routing table */
+        return orbit_route_ip("81.88.23.210", ip);
     orbit_copy(ip, 16, info.ip_address);
     memset(&info, 0, sizeof(info));
     if (!netCtlGetInfo(NET_CTL_INFO_NETMASK, &info))

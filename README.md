@@ -15,7 +15,7 @@
 
 **English** · [Deutsch](README-DE.md) · [Français](README-FR.md) · [Español](README-ES.md)
 
-[**⬇ Download ORBIT 1.4.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
+[**⬇ Download ORBIT 1.4.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -76,7 +76,7 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 > **1.3.0 is a preview and has not been tested on a real PS3 or PS4 yet** (only on the desktop: 107 automated tests, sanitizers, fuzzing). It includes everything from 1.2.1, which was not released separately. Please report problems in [Issues](https://github.com/C2V4ZA/ORBIT/issues).
 
 ### PS4: install and background messages
-1. Install **ORBIT-PS4-1.4.0-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
+1. Install **ORBIT-PS4-1.4.1-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
 2. Background messages while you play (optional, experimental): needs **GoldHEN 2.3+** with *Load plugins* switched on. In ORBIT: **Settings › Notifications › Install background plugin**. ORBIT copies `orbit_notify.prx` to `/data/GoldHEN/plugins/` and adds one line under `[default]` in `/data/GoldHEN/plugins.ini` (a backup `plugins.ini.orbit-backup` is kept). *Remove background plugin* deletes exactly that line again. Active from the next game you start; every step is logged to `/data/orbit/plugin-log.txt`.
 
 ## New in 1.2.1
@@ -158,7 +158,7 @@ A normal server is online while its host console runs ORBIT. The official **ORBI
 
 ## Download & install
 
-1. Download **[Orbit-PS3-1.4.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0)** (title ID `ORB000001`).
+1. Download **[Orbit-PS3-1.4.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1)** (title ID `ORB000001`).
 2. Copy it to a FAT32 USB stick and install it with the **Package Manager** on a PS3 running **CFW or HEN**.
 3. Start **Orbit Chat** from the Game column.
 

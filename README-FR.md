@@ -14,7 +14,7 @@
 
 [English](README.md) · [Deutsch](README-DE.md) · **Français** · [Español](README-ES.md)
 
-[**⬇ Télécharger ORBIT 1.4.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Fonctions](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Historique](CHANGELOG.md)
+[**⬇ Télécharger ORBIT 1.4.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Fonctions](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Historique](CHANGELOG.md)
 
 </div>
 
@@ -134,7 +134,7 @@ Un serveur normal est en ligne tant que sa console hôte exécute ORBIT. L'**ORB
 
 ## Télécharger & installer
 
-1. Télécharge **[Orbit-PS3-1.4.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.0)** (ID de titre `ORB000001`).
+1. Télécharge **[Orbit-PS3-1.4.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.4.1)** (ID de titre `ORB000001`).
 2. Copie-le sur une clé USB en FAT32 et installe-le avec le **Package Manager** sur une PS3 sous **CFW ou HEN**.
 3. Lance **Orbit Chat** depuis la colonne Jeu.
 

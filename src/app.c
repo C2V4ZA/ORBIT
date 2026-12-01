@@ -2760,8 +2760,10 @@ static void *manager_main(void *arg) {
                         online ? "online" : "offline");
 #endif
             if (dirty_state) {
-                if (!a->nat.ok && a->net != NET_CHECKING && strcmp(a->ip, "127.0.0.1")) {
-                    a->net = bon || online ? NET_INTERNET : NET_HOME;
+                /* 1.4.1: a working tunnel or relay means internet even when the own LAN address
+                 * is unknown (127.0.0.1); before, such a PS4 showed "Offline" while it worked */
+                if (!a->nat.ok && a->net != NET_CHECKING) {
+                    a->net = bon || online ? NET_INTERNET : strcmp(a->ip, "127.0.0.1") ? NET_HOME : NET_OFFLINE;
                     snprintf(a->net_detail, sizeof(a->net_detail), "%s",
                              bon      ? T(T_NET_TUNNEL)
                              : online ? T(T_NET_RELAY)
@@ -2832,7 +2834,10 @@ static void *manager_main(void *arg) {
                 ok = !orbit_nat_open(ip, gw, a->port, &n);
             LOCK(a);
             a->nat = n;
-            a->net = ok ? NET_INTERNET : !strcmp(ip, "127.0.0.1") ? NET_OFFLINE : NET_HOME;
+            a->net = ok ? NET_INTERNET
+                     : (a->bore_online || a->relay_online == 1) ? NET_INTERNET
+                     : !strcmp(ip, "127.0.0.1") ? NET_OFFLINE
+                                                : NET_HOME;
             orbit_copy(a->net_detail, sizeof(a->net_detail), ok ? T(T_NET_REACHABLE) : n.reason);
             a->relay_online = -1; /* recompute the combined state below */
             if (!ok && !n.cgnat && a->net == NET_HOME)
