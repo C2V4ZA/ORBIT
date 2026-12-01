@@ -7,12 +7,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#ifdef ORBIT_PS4
-#include <sys/ioctl.h>
-#ifndef FIONBIO
-#define FIONBIO 0x8004667eUL /* FreeBSD _IOW('f', 126, int) */
-#endif
-#endif
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
 #include <stdio.h>
@@ -32,31 +26,6 @@
 #endif
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
-#endif
-#ifdef ORBIT_PS4
-/* Hardware diagnostics (ps4-log.txt): steps and error codes only. Addresses are masked, except
- * the public ORBIT server. At most 300 lines per start. */
-void ps4_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static int netlog_lines;
-#define NETLOG(...)                                                                                \
-    do {                                                                                           \
-        if (netlog_lines < 300) {                                                                  \
-            netlog_lines++;                                                                        \
-            ps4_log(__VA_ARGS__);                                                                  \
-        }                                                                                          \
-    } while (0)
-static const char *netlog_addr(uint32_t ipv4, char out[24]) {
-    int lan = (ipv4 >> 24) == 10 || (ipv4 >> 20) == 0xac1 || (ipv4 >> 16) == 0xc0a8;
-    if (ipv4 == 0x5158170Au) /* 81.88.23.210 */
-        snprintf(out, 24, "orbit-server");
-    else if ((ipv4 >> 24) == 127)
-        snprintf(out, 24, "127.x.x.x");
-    else
-        snprintf(out, 24, lan ? "home-x.x.x.x" : "internet-x.x.x.x");
-    return out;
-}
-#else
-#define NETLOG(...) ((void)0)
 #endif
 #define PEERS 32
 #define VOICE_QUEUE 24
@@ -96,39 +65,6 @@ struct OrbitServer {
 static int random_bytes(void *ctx, unsigned char *out, size_t n) {
     (void)ctx;
     return orbit_random(out, n);
-}
-/* Nonblocking on/off for a socket. The PS4 refuses fcntl(F_SETFL) on sockets for applications
- * (EACCES, seen on hardware in 1.5.0), so it uses the kernel's socket option SO_NBIO (0x1200,
- * the value libSceNet's sceNetSetsockopt passes on) and FIONBIO as a second try. */
-int orbit_socket_nonblock(int fd, int on) {
-#ifdef __PPU__
-    return setsockopt(fd, SOL_SOCKET, SO_NBIO, &on, sizeof(on));
-#else
-#ifdef ORBIT_PS4
-    static int logged;
-    int v = on ? 1 : 0;
-    if (!setsockopt(fd, SOL_SOCKET, 0x1200, &v, sizeof(v))) {
-        if (!logged++)
-            NETLOG("nonblock: SO_NBIO works");
-        return 0;
-    }
-    int e1 = errno;
-    v = on ? 1 : 0;
-    if (!ioctl(fd, FIONBIO, &v)) {
-        if (!logged++)
-            NETLOG("nonblock: SO_NBIO errno=%d, FIONBIO works", e1);
-        return 0;
-    }
-    int e2 = errno;
-#endif
-    int f = fcntl(fd, F_GETFL, 0);
-    int rc = f < 0 ? -1 : fcntl(fd, F_SETFL, on ? f | O_NONBLOCK : f & ~O_NONBLOCK);
-#ifdef ORBIT_PS4
-    if (rc)
-        NETLOG("nonblock: all failed (SO_NBIO %d, FIONBIO %d, fcntl %d)", e1, e2, errno);
-#endif
-    return rc;
-#endif
 }
 static int ready(int fd, int writing, unsigned ms) {
     struct pollfd p = {fd, writing ? POLLOUT : POLLIN, 0};
@@ -358,7 +294,6 @@ int orbit_tcp_connect(const char *ip, int port, char *reason, size_t capacity) {
             memcpy(&addr.sin_addr, entry->h_addr_list[0], 4);
         pthread_mutex_unlock(&dns_lock);
         if (!valid) {
-            NETLOG("connect: name lookup failed");
             WHY(T(T_NET_DNS));
             return -1;
         }
@@ -371,54 +306,51 @@ int orbit_tcp_connect(const char *ip, int port, char *reason, size_t capacity) {
 #if defined(__PPU__) || defined(ORBIT_PS4)
     addr.sin_len = sizeof(addr);
 #endif
-#ifdef ORBIT_PS4
-    char shown[24];
-    static int consts_logged;
-    if (!consts_logged) {
-        consts_logged = 1;
-        NETLOG("net consts: EINPROGRESS=%d EWOULDBLOCK=%d EAGAIN=%d O_NONBLOCK=%#x", EINPROGRESS,
-               EWOULDBLOCK, EAGAIN, O_NONBLOCK);
-    }
-    NETLOG("connect %s port %d: start", netlog_addr(ipv4, shown), port);
-#endif
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        NETLOG("  socket failed fd=%d errno=%d", fd, errno);
+    if (fd < 0)
         return -1;
-    }
     /* Explicit nonblocking connect bounds shutdown even when the host is offline. */
-    if (orbit_socket_nonblock(fd, 1)) {
-        NETLOG("  nonblocking mode failed errno=%d", errno);
+#ifdef __PPU__
+    int nonblock = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NBIO, &nonblock, sizeof(nonblock))) {
         CLOSE(fd);
         return -1;
     }
+#else
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK)) {
+        CLOSE(fd);
+        return -1;
+    }
+#endif
     int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
-    int connect_errno = rc ? errno : 0;
-    NETLOG("  socket fd=%d, connect rc=%d errno=%d", fd, rc, connect_errno);
-    if (rc && connect_errno != EINPROGRESS && connect_errno != EWOULDBLOCK) {
+    if (rc && errno != EINPROGRESS && errno != EWOULDBLOCK) {
         CLOSE(fd);
         return -1;
     }
     if (rc) {
         int error = 0;
         socklen_t len = sizeof(error);
-        int is_ready = ready(fd, 1, 3000);
-        int got = is_ready ? getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) : -1;
-        NETLOG("  wait: ready=%d getsockopt=%d so_error=%d errno=%d", is_ready, got, error, errno);
-        if (!is_ready || got || error) {
+        if (!ready(fd, 1, 3000) || getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) || error) {
             CLOSE(fd);
             return -1;
         }
     }
-    if (orbit_socket_nonblock(fd, 0)) {
-        NETLOG("  blocking mode failed errno=%d", errno);
+#ifdef __PPU__
+    nonblock = 0;
+    if (setsockopt(fd, SOL_SOCKET, SO_NBIO, &nonblock, sizeof(nonblock))) {
         CLOSE(fd);
         return -1;
     }
+#else
+    if (fcntl(fd, F_SETFL, flags)) {
+        CLOSE(fd);
+        return -1;
+    }
+#endif
     struct timeval tv = {3, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    NETLOG("  connected");
     WHY("");
 #undef WHY
     return fd;

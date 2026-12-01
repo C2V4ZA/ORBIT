@@ -47,7 +47,12 @@ static void ip_text(char out[16], uint32_t ip) {
     snprintf(out, 16, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
 }
 static int set_nonblock(int fd, int on) {
-    return orbit_socket_nonblock(fd, on);
+#ifdef __PPU__
+    return setsockopt(fd, SOL_SOCKET, SO_NBIO, &on, sizeof(on));
+#else
+    int f = fcntl(fd, F_GETFL, 0);
+    return f < 0 ? -1 : fcntl(fd, F_SETFL, on ? f | O_NONBLOCK : f & ~O_NONBLOCK);
+#endif
 }
 /* One HTTP/1.1 request with Connection: close; returns body length or -1. */
 static int http(uint32_t ip, int port, const char *request, char *out, int cap, int *status) {

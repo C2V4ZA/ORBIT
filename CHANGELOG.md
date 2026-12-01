@@ -2,16 +2,6 @@
 
 All public releases of ORBIT. Downloads: [Releases](https://github.com/C2V4ZA/ORBIT/releases).
 
-## [1.5.1] — PS4 internet fix
-
-**Tested on a real PS4** by n0tt_zx from the ORBIT Discord. Thank you for testing and sending the log that found the bug.
-
-### Fixed
-- **PS4: no connection to the internet.** On the PS4, the relay, the internet tunnel and the router setup always stayed *unreachable*, and the friend code did not appear. The PS4 does not allow apps to switch a network connection to non-blocking mode the usual way (`fcntl`, error 13). ORBIT stopped before it sent anything. ORBIT now uses the PS4's own socket option for this. Affected every PS4; the PS3 was not affected.
-
-### Added
-- **PS4 connection log.** `/data/orbit/ps4-log.txt` now also lists each connection step and its error code, so problems can be found faster. It contains no IP addresses (they are shown as `x.x.x.x`), no codes and no messages.
-
 ## [1.5.0] — 24/7 servers for everyone · preview
 
 Preview build: tested on the desktop (118 automated tests plus a 24/7 end-to-end run: relay, cloud manager and a console) and live on the ORBIT server. **Not yet tested on a real PS3 or PS4.**

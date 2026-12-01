@@ -16,19 +16,6 @@
 #include <poll.h>
 #include <sys/socket.h>
 #endif
-#ifdef ORBIT_PS4
-void ps4_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static int relaylog_lines;
-#define RELAYLOG(...) \
-    do { \
-        if (relaylog_lines < 100) { \
-            relaylog_lines++; \
-            ps4_log(__VA_ARGS__); \
-        } \
-    } while (0)
-#else
-#define RELAYLOG(...) ((void)0)
-#endif
 #define SPLICES 24
 typedef struct {
     pthread_t thread;
@@ -270,16 +257,13 @@ static void *host_main(void *arg) {
         if (!orbit_relay_discover(ORBIT_RELAY_PORT, lan, 600)) {
             snprintf(use_host, sizeof(use_host), "%s", lan);
             use_port = ORBIT_RELAY_PORT;
-            RELAYLOG("relay: an ORBIT relay in the home network answered, using it");
-        } else
-            RELAYLOG("relay: none in the home network, using the configured one (port %d)", port);
+        }
         pthread_mutex_lock(&h->lock);
         snprintf(h->active_host, sizeof(h->active_host), "%s", use_host);
         h->active_port = use_port;
         pthread_mutex_unlock(&h->lock);
         int fd = orbit_tcp_connect(use_host, use_port, reason, sizeof(reason));
         if (fd < 0) {
-            RELAYLOG("relay: connect failed: %s", reason);
             set_state(h, 0, T(T_RELAY_RETRY));
             pause_ms(h, backoff);
             backoff = backoff * 2 > 10000 ? 10000 : backoff * 2;
@@ -289,14 +273,12 @@ static void *host_main(void *arg) {
         int n = snprintf(q, sizeof(q), "ORBIT-RELAY 1 HOST %s %s\n", h->sid, h->secret);
         if (send_all(fd, q, (size_t)n) || read_line(fd, line, sizeof(line), 10000) < 0 ||
             strcmp(line, "OK")) {
-            RELAYLOG("relay: handshake failed, answer \"%.40s\"", line);
             set_state(h, 0, !strncmp(line, "ERR ", 4) ? line + 4 : T(T_RELAY_SILENT));
             orbit_socket_close(fd);
             pause_ms(h, 30000);
             continue;
         }
         backoff = 2000;
-        RELAYLOG("relay: online");
         set_state(h, 1, "");
         char tags[24 * 17 + 16], sent[sizeof(tags)] = "";
         uint64_t last_rx = orbit_millis(), tag_at = 0;
