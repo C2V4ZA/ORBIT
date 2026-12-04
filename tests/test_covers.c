@@ -149,6 +149,7 @@ int main(void) {
     assert(!covers_url(&cfg, "BLUS30443", url, sizeof(url)));
     assert(!strcmp(url, "https://covers.example.org/ps3/US/BLUS30443.jpg"));
     assert(covers_url(&cfg, "BLES80608", url, sizeof(url)) == COVER_E_ID); /* homebrew range */
+    assert(covers_url(&cfg, "CUSA07402", url, sizeof(url)) == COVER_E_ID && !url[0]); /* PS4: own icon0.png, no PS3 cover source */
     assert(covers_url(&cfg, "../../etc", url, sizeof(url)) == COVER_E_ID);
     assert(covers_url(&cfg, "BLES0068", url, sizeof(url)) == COVER_E_ID);
     assert(covers_url(&cfg, "BLES00680", url, 20) == COVER_E_URL); /* too small, no overflow */
@@ -196,6 +197,7 @@ int main(void) {
     char path[300];
     assert(covers_path(dir, "../x", path, sizeof(path)) == COVER_E_ID);
     assert(covers_path(dir, "BLES00680", path, sizeof(path)) == 0 && strstr(path, "/BLES00680.cov"));
+    assert(covers_path(dir, "CUSA07402", path, sizeof(path)) == 0 && strstr(path, "/CUSA07402.cov")); /* local PS4 covers by ID */
     assert(covers_store(dir, "BLES80608", buf, n) == COVER_E_ID);
     n = make_png(buf, 300, 420);
     assert(!covers_store(dir, "BLES00680", buf, n));

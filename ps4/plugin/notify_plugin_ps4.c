@@ -24,8 +24,15 @@
 #include <sys/time.h>
 
 #define attr_public __attribute__((visibility("default")))
+#ifdef ORBIT_PAYLOAD /* 1.5.1: the same code as a GoldHEN payload, see notify_payload_ps4.c */
+#define LOG_PATH "/data/orbit/payload-log.txt"
+#define START_DELAY_MS 3000
+#else
 #define LOG_PATH "/data/orbit/plugin-log.txt"
 #define START_DELAY_MS 15000 /* let the game finish starting before the network is used */
+#endif
+#define PAYLOAD_ACTIVE_FILE "/data/orbit/payload-active" /* = PAYLOAD_ACTIVE in goldhen_plugins.h */
+#define SO_NBIO_PS4 0x1200 /* fcntl(O_NONBLOCK) fails with EACCES on the PS4 (1.5.0 hardware log) */
 #define SO_NOSIGPIPE_BSD 0x0800
 #define O_NONBLOCK_BSD 0x0004
 #define F_GETFL_BSD 3
@@ -47,11 +54,12 @@ ssize_t write(int fd, const void *buf, size_t n);
 int close(int fd);
 int getpid(void);
 
-
+#ifndef ORBIT_PAYLOAD
 attr_public const char *g_pluginName = "orbit_notify";
 attr_public const char *g_pluginDesc = "ORBIT: new chat messages as notifications during games";
 attr_public const char *g_pluginAuth = "ORBIT";
-attr_public uint32_t g_pluginVersion = 0x00000130; /* 1.30 */
+attr_public uint32_t g_pluginVersion = 0x00000151; /* 1.51 */
+#endif
 
 static volatile int stop_flag;
 static OrbisPthread threads[NOTIFY_HOSTS];
@@ -100,8 +108,12 @@ static int p_connect(uint32_t ip, int port) {
     a.sin_family = AF_INET;
     a.sin_port = (uint16_t)((port & 0xff) << 8 | (port >> 8 & 0xff));
     a.sin_addr.s_addr = (uint32_t)((ip & 0xff) << 24 | (ip >> 8 & 0xff) << 16 | (ip >> 16 & 0xff) << 8 | ip >> 24);
-    int flags = fcntl(fd, F_GETFL_BSD, 0);
-    fcntl(fd, F_SETFL_BSD, flags | O_NONBLOCK_BSD);
+    int on = 1, off = 0, flags = -1;
+    int nbio = !setsockopt(fd, SOL_SOCKET, SO_NBIO_PS4, &on, sizeof(on));
+    if (!nbio) {
+        flags = fcntl(fd, F_GETFL_BSD, 0);
+        fcntl(fd, F_SETFL_BSD, flags | O_NONBLOCK_BSD);
+    }
     int rc = connect(fd, (const struct sockaddr *)&a, sizeof(a));
     if (rc) {
         struct pollfd w = {fd, POLLOUT, 0};
@@ -112,7 +124,10 @@ static int p_connect(uint32_t ip, int port) {
             return -1;
         }
     }
-    fcntl(fd, F_SETFL_BSD, flags); /* blocking again; recv waits through poll() */
+    if (nbio) /* blocking again; recv waits through poll() */
+        setsockopt(fd, SOL_SOCKET, SO_NBIO_PS4, &off, sizeof(off));
+    else if (flags >= 0)
+        fcntl(fd, F_SETFL_BSD, flags);
     return fd;
 }
 static int p_send(int fd, const void *buf, size_t n) {
@@ -167,7 +182,7 @@ static void p_notify(const char *text) {
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
     append_log("notification rc", (unsigned long)(uint32_t)rc);
 }
-static int p_read(const char *path, char *buf, size_t cap) {
+static int p_read_file(const char *path, char *buf, size_t cap) {
     int fd = open(path, 0, 0); /* O_RDONLY */
     if (fd < 0)
         return -1;
@@ -180,6 +195,22 @@ static int p_read(const char *path, char *buf, size_t cap) {
     }
     close(fd);
     return (int)got;
+}
+static int p_read(const char *path, char *buf, size_t cap) {
+#ifndef ORBIT_PAYLOAD
+    /* 1.5.1: while the payload runs it already shows every message (also in games): the plugin
+     * treats its fresh marker like the open app and stays quiet, so nothing appears twice */
+    if (!strcmp(path, NOTIFY_ACTIVE)) {
+        int n = p_read_file(PAYLOAD_ACTIVE_FILE, buf, cap);
+        unsigned long t = 0;
+        for (int i = 0; i < n && buf[i] >= '0' && buf[i] <= '9'; i++)
+            t = t * 10 + (unsigned long)(buf[i] - '0');
+        uint32_t now = p_unix_time();
+        if (t && (now >= t ? now - t < 30 : t - now < 30))
+            return n;
+    }
+#endif
+    return p_read_file(path, buf, cap);
 }
 static void p_entropy(uint8_t out[24]) { /* nonce material, need not be secret (notify_core.h) */
     static uint32_t counter;
@@ -199,6 +230,7 @@ static void *worker(void *arg) {
     return 0;
 }
 
+#ifndef ORBIT_PAYLOAD
 /* GoldHEN calls these (exported, default visibility). plugin_load must return at once. */
 attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     (void)argc;
@@ -228,3 +260,4 @@ attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
     append_log("plugin_unload", 0);
     return 0;
 }
+#endif

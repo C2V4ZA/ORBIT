@@ -19,8 +19,10 @@
  * runs: the plugin stays quiet then (the app shows its own notifications). */
 #include <stddef.h>
 #include <stdint.h>
-#ifdef ORBIT_PS4 /* 1.3: the GoldHEN plugin (orbit-ps4/plugin) reads the PS4 app's data dir */
-#define NOTIFY_CONFIG "/data/orbit/data/notify.cfg"
+#ifdef ORBIT_PS4 /* 1.3: the GoldHEN plugin (orbit-ps4/plugin) and 1.5.1 payload read these */
+/* 1.5.1: NOT in the app's data dir - that one is 0700 and the payload runs as another user
+ * (real PS4, Test 8: open errno 13). The app writes this copy world-readable. */
+#define NOTIFY_CONFIG "/data/orbit/notify.cfg"
 #define NOTIFY_ACTIVE "/data/orbit/app-active"
 #else
 #define NOTIFY_CONFIG "/dev_hdd0/game/ORB000001/USRDIR/data/notify.cfg" /* app data dir */

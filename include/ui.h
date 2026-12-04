@@ -74,6 +74,7 @@ typedef struct {
 } UiGroup;
 typedef struct {
     int id, mine, flags, reply, user, color, avatar, pending, blocked;
+    int plain; /* 1.5.1, end-to-end encrypted chats only: 1 not encrypted, 2 could not be decrypted */
     uint32_t time, rev;
     uint32_t react[ORBIT_REACTIONS];
     char name[49], oid[ORBIT_ID_TEXT], text[ORBIT_TEXT], rname[49], rtext[97], pic[33], anim[33];
@@ -145,6 +146,7 @@ typedef struct {
 } AppDirEntry;
 typedef struct {
     int link, group, channel;
+    int reply; /* 1.5.1: answer to this message id (first part only; not kept across restarts) */
     uint32_t time;
     char text[ORBIT_TEXT];
 } UiOutbox;
@@ -210,11 +212,16 @@ typedef struct {
     UiReport reports[UI_REPORTS];
     UiAudit audit[UI_AUDIT];
     int audit_count, audit_state; /* 0 none, 1 loading, 2 done, 3 failed */
+    int typing_n;          /* 1.5.1: others typing in the open channel (names of the first 3) */
+    int e2ee;              /* 1.5.1: the open chat is end-to-end encrypted (1:1 chat with a friend) */
+    char typing[3][49];
     char dir_query[33];
     int dir_filter, dir_sort, dir_total; /* dir_total: communities before search/filter */
     int dir_central;  /* 1.2: public directory: 0 not set up, 1 set up, 2 reached, 3 unreachable */
     int dir_listed;   /* own open servers currently listed there */
     int cloud_state;  /* 1.5 24/7 server: CLOUD_* */
+    int fm_wait;      /* 1.5.1: the chat with a friend is being made (app_friend_message) */
+    char fm_name[49]; /* ... with this friend */
     char dir_host[64];
 } UiState;
 struct OrbitApp;
@@ -239,6 +246,17 @@ typedef struct {
     cJSON *job;
     cJSON *bg[8]; /* background requests of this link (never block the interface) */
     int shield_noted; /* the "Privacy Shield refused this address" notice was shown */
+    int always;       /* 1.5.1: a 24/7 host (ORBIT Cloud): friends' private chats live here */
+    int peer_n;       /* friends asked for a private chat here since this connection began */
+    char peer_asked[ORBIT_FRIENDS][65];
+    int peer_failed_n; /* ... and those not (yet) on this host: asked again after a while */
+    char peer_failed[ORBIT_FRIENDS][65];
+    uint64_t peer_retry_at;
+    int typing_n;     /* 1.5.1: who the host says is typing (all servers of this link) */
+    struct {
+        int group, channel;
+        char name[49], oid[ORBIT_ID_TEXT];
+    } typing[8];
     UiGroup groups[ORBIT_GROUPS];
     UiMessage messages[UI_MESSAGES];
     UiMember members[ORBIT_USERS];
@@ -277,11 +295,17 @@ typedef struct OrbitApp {
     int selected_link, selected_group, selected_channel, invite_wait, invite_wait_link,
         invite_wait_group, nat_now, invite_kind;
     uint64_t busy_since;
+    uint64_t typing_until; /* 1.5.1: the message keyboard is in use (see app_typing) */
     uint32_t status_id;
     char data_dir[384], ip[16], netmask[16], gateway[16], broadcast[16], name[49];
     char status[200], server_id[17], invite_code[ORBIT_INVITE_TEXT], invite_group[65],
         invite_scope[300], net_detail[300];
     uint8_t device[32], server_key[32], id_secret[64], id_pub[32];
+    /* 1.5.1 E2EE (dmseal.h): chat keys of 1:1 friend chats, computed once per friend */
+    struct {
+        uint8_t pub[32], key[32];
+    } dmkey[ORBIT_FRIENDS];
+    int dmkey_n;
     char oid[ORBIT_ID_TEXT], home_code[9], friend_code[ORBIT_INVITE_TEXT];
     uint32_t seen[APP_LINKS][ORBIT_GROUPS][ORBIT_CHANNELS];
     uint8_t chat_muted[APP_LINKS][ORBIT_GROUPS];
@@ -332,6 +356,13 @@ typedef struct OrbitApp {
     int dir_ok, dir_fetch_now, dir_announce_now, dir_central, dir_listed, dir_joinable;
     pthread_t dir_thread;
     uint64_t browse_since;
+    int left_link, left_gid1; /* 1.5.1: the server this console just left (gid + 1, 0 = none) */
+    /* 1.5.1: "message a friend" tries one way to the chat after the other (app.c fm_next) */
+    struct {
+        char fid[ORBIT_ID_TEXT], pub[65], err[160], name[49];
+        int user, tried, active, inflight, pending, retry;
+        uint64_t until;
+    } fm;
     AppLink links[APP_LINKS];
 } OrbitApp;
 #define KB_TEXT 769
@@ -368,7 +399,7 @@ typedef struct {
 int orbit_remember_read(const char *dir, OrbitRemember *record);
 int orbit_remember_write(const char *dir, const OrbitRemember *record);
 void orbit_remember_clear(const char *dir, OrbitRemember *record);
-enum { PAGE_CHAT, PAGE_MENU, PAGE_INVITE, PAGE_LEAVE, PAGE_NETWORK, PAGE_WELCOME, PAGE_HELP, PAGE_LIST };
+enum { PAGE_CHAT, PAGE_MENU, PAGE_INVITE, PAGE_LEAVE, PAGE_NETWORK, PAGE_WELCOME, PAGE_HELP, PAGE_LIST, PAGE_NEWS };
 /* Privacy Shield default for a fresh install and for settings files without the field (1). The PC
  * tests that exercise direct connections set it to 0 before app_start. */
 extern int app_shield_default;
@@ -423,6 +454,14 @@ void app_dir_filter(OrbitApp *app, const char *query, int filter, int sort);
 int app_friend_add(OrbitApp *app, const char *code);
 int app_friend_op(OrbitApp *app, int index, const char *op, int accept);
 int app_friend_message(OrbitApp *app, int index);
+void app_friend_cancel(OrbitApp *app); /* 1.5.1: stop waiting for a new chat with a friend */
+/* 1.5.1 crash trail: the console front end sets this to keep the last steps (link and group
+ * numbers only: no texts, names or addresses) and shows them after an abnormal end */
+extern void (*app_trace_hook)(const char *step);
+/* 1.5.1: the user is writing a message in the open channel (call again within 4 s to keep it) */
+void app_typing(OrbitApp *a, int on);
+/* 1.5.1: 1 when the chat is end-to-end encrypted (a 1:1 chat with a friend, dmseal.h) */
+int app_chat_encrypted(OrbitApp *app, int link, int gid);
 int app_friend_call(OrbitApp *app, int index);
 int app_friend_invite(OrbitApp *app, int index, int link, int group);
 int app_group_dm(OrbitApp *app, const int *friends, int count);

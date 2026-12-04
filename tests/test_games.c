@@ -170,6 +170,53 @@ int main(void) {
     assert(lbp && cod);
     assert(games_scan(root, NULL, games, 1) == 1);
     puts("PASS: game scan finds HDD games, merges patch+game by Title ID, skips ORBIT/homebrew/save data, respects capacity");
+    /* --- 1.5.1: PS4 (appmeta: lower-case param.sfo / icon0.png, category gd, two folders) --- */
+    assert(games_is_ps4_id("CUSA00001") && games_is_ps4_id("PCJS50001") && games_is_ps4_id("PLJM16001") &&
+           games_is_ps4_id("PCAS00012") && games_is_game_id("CUSA07402"));
+    assert(!games_is_ps4_id("ORBT00001") && !games_is_ps4_id("LAPY10010") && !games_is_ps4_id("ITEM00001") &&
+           !games_is_ps4_id("cusa00001") && !games_is_ps4_id("CUSA0001") && !games_is_ps4_id("BLES00680"));
+    assert(games_is_ps3_id("BLES00680") && !games_is_ps3_id("CUSA00001"));
+    assert(games_region("CUSA00001") == 0 && games_region("PCJS50001") == 'J');
+    char r1[] = "/tmp/orbit-appmeta-XXXXXX", r2[] = "/tmp/orbit-appmeta2-XXXXXX";
+    assert(mkdtemp(r1) && mkdtemp(r2));
+    struct {
+        const char *root, *dir, *cat, *title, *id, *sfo, *icon;
+    } p4[] = {{r1, "CUSA07402", "gd", "Spider-Man", "CUSA07402", "param.sfo", "icon0.png"},
+              {r1, "CUSA00001", "gp", "Some Patch", "CUSA00001", "param.sfo", NULL},
+              {r1, "LAPY10010", "gd", "Homebrew Store", "LAPY10010", "param.sfo", "icon0.png"},
+              {r1, "ORBT00001", "gd", "ORBIT", "ORBT00001", "param.sfo", "icon0.png"},
+              {r2, "CUSA07402", "gd", "Spider-Man", "CUSA07402", "param.sfo", NULL},
+              {r2, "PCJS50001", "gd", "Gravity Daze", "PCJS50001", "PARAM.SFO", "ICON0.PNG"},
+              {r2, "NOSFO", NULL, NULL, NULL, NULL, NULL}};
+    for (size_t i = 0; i < sizeof(p4) / sizeof(p4[0]); i++) {
+        snprintf(d, sizeof(d), "%s/%s", p4[i].root, p4[i].dir);
+        mkdir(d, 0700);
+        if (!p4[i].sfo)
+            continue;
+        const char *vv[] = {p4[i].cat, p4[i].title, p4[i].id};
+        n = put_sfo(sfo, k, vv, 3);
+        snprintf(p, sizeof(p), "%s/%s", d, p4[i].sfo);
+        wfile(p, sfo, n);
+        if (p4[i].icon) {
+            snprintf(p, sizeof(p), "%s/%s", d, p4[i].icon);
+            wfile(p, (const uint8_t *)"\x89PNG", 4);
+        }
+    }
+    const char *roots[] = {"/nonexistent-appmeta", r1, r2};
+    GameScanInfo gi;
+    count = games_scan_roots(roots, 3, NULL, games, 8, &gi);
+    assert(count == 2 && gi.kept == 2 && gi.roots_opened == 2 && gi.root_errno != 0 && gi.dirs == 7 && gi.sfo == 6);
+    int spidey = 0, gravity = 0;
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(games[i].id, "CUSA07402"))
+            spidey = !strcmp(games[i].cat, "gd") && strstr(games[i].icon, r1) && strstr(games[i].icon, "/icon0.png");
+        if (!strcmp(games[i].id, "PCJS50001"))
+            gravity = strstr(games[i].icon, "/ICON0.PNG") != NULL;
+    }
+    assert(spidey && gravity);
+    assert(games_scan_roots(NULL, 0, NULL, games, 8, &gi) == 0 && gi.roots_opened == 0);
+    puts("PASS: PS4 games: CUSA/PCJS IDs, param.sfo + icon0.png in either case, category gd, two appmeta folders "
+         "merged, patches/homebrew/ORBIT skipped, missing folder reported");
     /* --- PNG --- */
     uint8_t *png = malloc(1 << 20);
     OrbitImage img;

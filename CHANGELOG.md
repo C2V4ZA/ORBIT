@@ -2,6 +2,35 @@
 
 All public releases of ORBIT. Downloads: [Releases](https://github.com/C2V4ZA/ORBIT/releases).
 
+## [1.5.1] — Encrypted friend chats, PS4 internet and relay fixes
+
+Tested on a real PS3 and a real PS4. **Known issue:** notifications on the PS4 still have a bug (see below).
+
+### Added
+- **End-to-end encrypted friend chats.** 1:1 chats with friends are encrypted on the console (X25519 + XChaCha20-Poly1305, key from both Orbit IDs, never from the host). Only the two of you can read the text; the host stores only ciphertext. A divider shows from where a chat is encrypted, a message that is not encrypted gets a clear "not encrypted" label, notifications show only "Encrypted message". Pictures are not encrypted yet.
+- **Message your friends.** ✕ on a friend switches straight to *Messages* and opens your chat; the keyboard opens as soon as it is there. The chat lives on the ORBIT Cloud, so it works even when one console is off. If that is not possible, ORBIT tries the friend's console and then your own one.
+- **"… is typing"** in chats.
+- **What's new** is shown once after every update (again under *Settings › Update › What's new?*).
+- **Crash trail:** if ORBIT closed unexpectedly, the next start shows the last steps, so a photo of the screen helps to find the bug.
+- **PS4:** your installed games in the *Games* list, notifications on the home screen while ORBIT is open, and background notifications while ORBIT is closed through a GoldHEN payload (*Settings › Notifications*, needs GoldHEN 2.4b18.10+ with AutoRun; experimental).
+
+### Fixed
+- **Relay:** when the configured relay does not answer twice in a row, the console switches to the official ORBIT relay (port 31400, then **port 443** for networks that block 31400) and stays on the one that works. A "host offline" answer is no longer asked again on the second port, reconnects back off from 6 s to 30 s, and the more useful error reason is shown.
+- **Relay server:** limits per address over time (new connections a minute, new server ids an hour), owners file written at most every 5 s, overlong lines no longer break a connection, LAN discovery answers the home network only.
+- **PS4 internet:** the PS4 refuses `fcntl(O_NONBLOCK)` on sockets, so every outgoing connection (relay, tunnel, router setup) stopped before it started. Sockets now use `SO_NBIO`.
+- **PS4:** OPTIONS quits ORBIT cleanly (it used to look like a crash); the hints show OPTIONS / TOUCHPAD.
+- **24/7 servers:** creating one from a PS3 failed (the PS3 C library prints no `%zu`, so the request had no valid length), and slow answers from the ORBIT Cloud were given up after 3 s.
+- **Discover / ORBIT Lounge** show "online" correctly when the console clock is wrong.
+- **✕ on a friend did nothing** (the chat was searched on the wrong tab).
+- **Leaving a server:** no "you were removed" note when you left yourself; leaving during a voice call ends the call first.
+- Layout: long names no longer cut the Home title, and the footer bar always fits on the screen.
+
+### Known issues
+- **PS4 notifications:** there is still a bug with notifications on the PS4. A fix follows in the next update.
+
+### Thanks
+**n0tt_zx** for testing every PS4 build on real hardware and sending logs again and again.
+
 ## [1.5.0] — 24/7 servers for everyone · preview
 
 Preview build: tested on the desktop (118 automated tests plus a 24/7 end-to-end run: relay, cloud manager and a console) and live on the ORBIT server. **Not yet tested on a real PS3 or PS4.**

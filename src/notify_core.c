@@ -1,6 +1,7 @@
 /* ORBIT 1.1 background notifications - plugin logic (see notify_core.h). No libc: everything
  * this file needs comes from watch.c, monocypher and the platform functions. */
 #include "notify_core.h"
+#include "dmseal.h" /* only the DMSEAL_PREFIX text */
 #include "monocypher.h"
 #include "watch.h"
 
@@ -258,7 +259,12 @@ void notify_format(const NotifyConfig *c, const NotifyEvent *first, int count, i
     if (at + 1 < cap)
         out[at++] = '\n';
     if (count == 1) {
-        if (c->preview) {
+        /* 1.5.1: an end-to-end encrypted message (dmseal.h): the host and this notifier only have
+         * the encrypted text, so no preview */
+        int sealed = 1;
+        for (int i = 0; i < DMSEAL_PREFIX_LEN && sealed; i++) /* no libc here */
+            sealed = first->text[i] == DMSEAL_PREFIX[i];
+        if (c->preview && !sealed) {
             put_text(out, cap, &at, first->sender);
             put_text(out, cap, &at, ": ");
             put_text(out, cap, &at, first->text);
@@ -382,46 +388,63 @@ static void session(const NotifyPlatform *p, const NotifyConfig *c, const Notify
     size_t have = 0;
     uint64_t last_rx = p->millis(), last_check = 0, last_tx = p->millis();
     uint8_t out[24];
+    /* 1.5.1: why the watch ended, logged for hardware tests: 1 send failed, 2 the app (or the
+     * background payload) is active, 3 host silent, 4 connection closed / error, 5 bad frame */
+    int why = 0;
     while (!*p->stop) {
         uint64_t now = p->millis();
         if (now - last_tx >= WATCH_PING_MS) { /* sign of life: the host drops silent plugins */
             uint8_t ping = 'P';
-            if (p->send(fd, out, watch_seal(&k, out, &ping, 1)))
+            if (p->send(fd, out, watch_seal(&k, out, &ping, 1))) {
+                why = 1;
                 break;
+            }
             last_tx = now;
         }
         if (burst.count && now - burst.since >= NOTIFY_BURST_MS)
             burst_flush(p, c, &burst);
         if (now - last_check >= 5000) {
             last_check = now;
-            if (notify_app_active(p))
+            if (notify_app_active(p)) {
+                why = 2;
                 break; /* the app is open: it shows messages itself */
+            }
         }
-        if (now - last_rx > WATCH_PING_MS * 5 / 2)
+        if (now - last_rx > WATCH_PING_MS * 5 / 2) {
+            why = 3;
             break; /* host silent: reconnect */
+        }
         size_t want = have < 18 ? 18 : 18 + (size_t)watch_frame_length(wire);
         int r = p->recv(fd, wire + have, want - have, 500);
-        if (r < 0)
+        if (r < 0) {
+            why = 4;
             break;
+        }
         if (!r)
             continue;
         have += (size_t)r;
-        if (have == 18 && watch_frame_length(wire) < 0)
+        if (have == 18 && watch_frame_length(wire) < 0) {
+            why = 5;
             break;
+        }
         if (have < 18 || have < 18 + (size_t)watch_frame_length(wire))
             continue;
         size_t n = have - 18;
         have = 0;
         last_rx = p->millis();
         uint8_t plain[WATCH_FRAME];
-        if (watch_open(&k, plain, wire, wire + 18, n))
+        if (watch_open(&k, plain, wire, wire + 18, n)) {
+            why = 5;
             break;
+        }
         NotifyEvent e;
         if (!notify_event(&e, plain, n) && notify_wanted(c, h, &e))
             burst_add(p, &burst, &e);
     }
     if (!notify_app_active(p))
         burst_flush(p, c, &burst);
+    if (p->log && !*p->stop)
+        p->log("watch ended, reason", (unsigned long)why);
     watch_wipe(&k);
 }
 

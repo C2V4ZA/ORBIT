@@ -150,6 +150,7 @@ typedef struct {
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
     uint64_t deadline;
+    int wait_ms; /* 1.5.1: longest silence while waiting for data (3 s; longer for slow replies) */
 } Conn;
 static int wait_fd(int fd, int writing, int ms) {
     struct pollfd p = {fd, writing ? POLLOUT : POLLIN, 0};
@@ -164,8 +165,16 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t n) {
 }
 static int bio_recv(void *ctx, unsigned char *buf, size_t n) {
     Conn *c = ctx;
-    if (orbit_millis() > c->deadline || !wait_fd(c->fd, 0, 3000))
-        return MBEDTLS_ERR_SSL_TIMEOUT;
+    int waited = 0;
+    for (;;) { /* in 3 s steps up to wait_ms: a reply that takes a while (a new 24/7 server) is fine */
+        if (orbit_millis() > c->deadline)
+            return MBEDTLS_ERR_SSL_TIMEOUT;
+        if (wait_fd(c->fd, 0, 3000))
+            break;
+        waited += 3000;
+        if (waited >= (c->wait_ms > 3000 ? c->wait_ms : 3000))
+            return MBEDTLS_ERR_SSL_TIMEOUT;
+    }
     int k = (int)recv(c->fd, buf, n, 0);
     return k >= 0 ? k : MBEDTLS_ERR_NET_RECV_FAILED;
 }
@@ -241,9 +250,10 @@ static int parse_url(const char *u, Url *out) {
             return -1;
     return 0;
 }
-static int conn_open(Conn *c, const Url *u) {
+static int conn_open(Conn *c, const Url *u, int wait_ms) {
     memset(c, 0, sizeof(*c));
-    c->deadline = orbit_millis() + 60000;
+    c->wait_ms = wait_ms;
+    c->deadline = orbit_millis() + (wait_ms > 55000 ? (uint64_t)wait_ms + 5000 : 60000);
     c->fd = orbit_tcp_connect(u->host, u->port, NULL, 0);
     if (c->fd < 0)
         return -1;
@@ -277,21 +287,21 @@ static int ci_prefix(const char *line, const char *name) {
 /* Sends the request, follows redirects and leaves c positioned at the body.
  * body/body_n: bytes of the body already read with the header. */
 static int open_body(const char *url, const char *method, const char *payload, size_t payload_n, Conn *c,
-                     long *length, char *extra, int *extra_n) {
+                     long *length, char *extra, int *extra_n, int wait_ms, int *status_out) {
     char current[UPDATE_URL_MAX];
     orbit_copy(current, sizeof(current), url);
     for (int hop = 0; hop < 6; hop++) {
         Url u;
         if (parse_url(current, &u))
             return UPD_E_HTTP;
-        if (conn_open(c, &u))
+        if (conn_open(c, &u, wait_ms))
             return UPD_E_NET;
         char req[UPDATE_URL_MAX + 320];
         int rn = payload ? snprintf(req, sizeof(req),
                                     "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ORBIT-PS3/" ORBIT_VERSION
-                                    "\r\nContent-Type: application/json\r\nContent-Length: %zu"
+                                    "\r\nContent-Type: application/json\r\nContent-Length: %lu"
                                     "\r\nConnection: close\r\n\r\n",
-                                    method, u.path, u.host, payload_n)
+                                    method, u.path, u.host, (unsigned long)payload_n) /* no %zu on PS3 */
                          : snprintf(req, sizeof(req),
                                     "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ORBIT-PS3/" ORBIT_VERSION
                                     "\r\nAccept: */*\r\nConnection: close\r\n\r\n",
@@ -359,6 +369,8 @@ static int open_body(const char *url, const char *method, const char *payload, s
                 orbit_copy(current, sizeof(current), location);
             continue;
         }
+        if (status_out)
+            *status_out = status;
         if (status != 200) {
             conn_close(c);
             return UPD_E_HTTP;
@@ -371,13 +383,15 @@ static int open_body(const char *url, const char *method, const char *payload, s
     return UPD_E_HTTP;
 }
 static int http_request(const char *url, const char *method, const char *payload, size_t payload_n, char *buf,
-                        size_t cap, size_t *len) {
+                        size_t cap, size_t *len, int wait_ms, int *status) {
     Conn c;
     long length;
     char extra[8192];
     int extra_n = 0;
     *len = 0;
-    int rc = open_body(url, method, payload, payload_n, &c, &length, extra, &extra_n);
+    if (status)
+        *status = 0;
+    int rc = open_body(url, method, payload, payload_n, &c, &length, extra, &extra_n, wait_ms, status);
     if (rc)
         return rc;
     if ((size_t)extra_n > cap || (length >= 0 && (size_t)length > cap)) {
@@ -405,10 +419,14 @@ static int http_request(const char *url, const char *method, const char *payload
     return UPD_OK;
 }
 int http_get(const char *url, char *buf, size_t cap, size_t *len) {
-    return http_request(url, "GET", NULL, 0, buf, cap, len);
+    return http_request(url, "GET", NULL, 0, buf, cap, len, 3000, NULL);
 }
 int http_post(const char *url, const char *body, size_t n, char *buf, size_t cap, size_t *len) {
-    return http_request(url, "POST", body, n, buf, cap, len);
+    return http_request(url, "POST", body, n, buf, cap, len, 3000, NULL);
+}
+int http_post_wait(const char *url, const char *body, size_t n, char *buf, size_t cap, size_t *len, int wait_ms,
+                   int *status) {
+    return http_request(url, "POST", body, n, buf, cap, len, wait_ms, status);
 }
 int update_check(const char *url, const uint8_t key[32], const char *lang, UpdateInfo *out) {
     char *buf = malloc(UPDATE_MANIFEST_MAX);
@@ -430,7 +448,7 @@ int update_download(const UpdateInfo *info, const char *path, UpdateProgress pro
     long length;
     static char extra[8192];
     int extra_n = 0;
-    int rc = open_body(info->url, "GET", NULL, 0, &c, &length, extra, &extra_n);
+    int rc = open_body(info->url, "GET", NULL, 0, &c, &length, extra, &extra_n, 3000, NULL);
     if (rc)
         return rc;
     if (length >= 0 && length != info->size) {

@@ -46,6 +46,13 @@
 #define SHOTS_ROOTS {"/dev_hdd0/photo", "/dev_hdd0/PICTURE"}
 #endif
 #endif
+/* 1.5.1: OPTIONS (START) quits on both consoles. A PS4 app must not simply return from main
+ * (that showed as a crash on hardware): after saving it asks the system to close it (ps4_exit). */
+#define CAN_QUIT 1
+#ifdef ORBIT_PS4
+void ps4_notify(const char *text); /* ps4_platform.c: system notification bubble */
+void ps4_exit(void);               /* ps4_platform.c: sceSystemServiceLoadExec("exit") */
+#endif
 #ifndef PACKAGES_DIR
 #define PACKAGES_DIR "/dev_hdd0/packages"
 #endif
@@ -151,15 +158,72 @@ enum {
     LK_AUDIT,       /* 1.2: server appearance change log */
     LK_GAME,        /* 1.2.1: game menu (Games tab): servers / friends / communities */
     LK_CONFIRM,
-    LK_COVER_ASK /* 1.3: first start: download official covers from GameTDB? */
+    LK_COVER_ASK, /* 1.3: first start: download official covers from GameTDB? */
+    LK_CRASH      /* 1.5.1: the last steps before ORBIT ended abnormally (crash trail) */
 };
 static int running = 1, kb_edit, system_menu, system_lang = LANG_EN;
 static OrbitApp application;
 static UiState state;
 static UiLocal local;
+static uint64_t micros(void);
+/* 1.5.1 crash trail: the last 30 steps (app.c tracef, menu choices) are kept in a file; a marker
+ * file exists while ORBIT runs. If it is still there at the next start, ORBIT did not end
+ * normally, and the steps from then are shown once. Numbers only: no texts, names, addresses. */
+#define TRACE_FILE APPDIR "/data/trace.txt"
+#define TRACE_RUNNING APPDIR "/data/running"
+#define TRACE_LINES 30
+static char trace_ring[TRACE_LINES][168], crash_lines[TRACE_LINES][168];
+static int trace_n, trace_at, crash_n;
+static pthread_mutex_t trace_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t trace_start;
+static void trace_step(const char *step) {
+    pthread_mutex_lock(&trace_lock);
+    snprintf(trace_ring[trace_at], sizeof(trace_ring[0]), "%5us  %s",
+             (unsigned)((micros() - trace_start) / 1000000), step);
+    trace_at = (trace_at + 1) % TRACE_LINES;
+    if (trace_n < TRACE_LINES)
+        trace_n++;
+    FILE *f = fopen(TRACE_FILE, "w");
+    if (f) {
+        for (int i = 0; i < trace_n; i++)
+            fprintf(f, "%s\n", trace_ring[(trace_at - trace_n + i + TRACE_LINES) % TRACE_LINES]);
+        fclose(f);
+    }
+    pthread_mutex_unlock(&trace_lock);
+}
+static void trace_begin(void) {
+    trace_start = micros();
+    FILE *f = fopen(TRACE_RUNNING, "r");
+    if (f) { /* the last run did not end normally: keep its steps to show them */
+        fclose(f);
+        FILE *t = fopen(TRACE_FILE, "r");
+        while (t && crash_n < TRACE_LINES && fgets(crash_lines[crash_n], sizeof(crash_lines[0]), t)) {
+            crash_lines[crash_n][strcspn(crash_lines[crash_n], "\r\n")] = 0;
+            if (crash_lines[crash_n][0])
+                crash_n++;
+        }
+        if (t)
+            fclose(t);
+    }
+    f = fopen(TRACE_RUNNING, "w");
+    if (f) {
+        fputs(ORBIT_VERSION "\n", f);
+        fclose(f);
+    }
+    remove(TRACE_FILE);
+    app_trace_hook = trace_step;
+    trace_step("start " ORBIT_VERSION);
+}
+static void trace_end(void) {
+    trace_step("normal end");
+    app_trace_hook = NULL;
+    remove(TRACE_RUNNING);
+}
 /* sidebar cursor per tab, kept by identity (rows move when lists change) */
 static UiRow cursor[TAB_COUNT];
 static int follow_selection;
+static uint64_t write_after; /* 1.5.1: open the keyboard for the followed friend chat until then */
+static int friend_follow;    /* 1.5.1: follow_selection was set by X on a friend */
 static int groupdm_pick[ORBIT_FRIENDS];
 static int list_stack[8][3], list_depth;
 static int confirm_action, confirm_arg;
@@ -178,12 +242,27 @@ static const UiReport *report_by_id(int id) {
     return NULL;
 }
 /* ORBIT NEXT: locally installed games, scanned once in the background (read-only) */
+#ifdef ORBIT_PS4
+void ps4_log(const char *fmt, ...);
+void ps4_games_sync(void); /* ps4_platform.c: GoldHEN copy of /user/appmeta, before any thread */
+#endif
 static OrbitGame games_found[GAMES_MAX];
 static int games_n;
 static volatile int games_done;
 static void *games_thread(void *arg) {
     (void)arg;
+#ifdef ORBIT_PS4
+    /* the PS4 keeps each installed title's param.sfo + icon0.png in appmeta. The sandbox cannot
+     * open it (errno 2 on hardware); 1.5.1 reads the copy made at start through GoldHEN
+     * (ps4_games_sync) and still tries the system folders in case a HEN allows them */
+    static const char *const roots[] = {APPDIR "/appmeta", GAMES_ROOT, "/system_data/priv/appmeta"};
+    GameScanInfo info;
+    games_n = games_scan_roots(roots, 3, NULL, games_found, GAMES_MAX, &info);
+    ps4_log("games: %d found (folders opened %d, first open errno %d, entries %d, param.sfo %d)", games_n,
+            info.roots_opened, info.root_errno, info.dirs, info.sfo);
+#else
     games_n = games_scan(GAMES_ROOT, GAMES_DISC, games_found, GAMES_MAX);
+#endif
     __sync_synchronize();
     games_done = 1;
     return NULL;
@@ -242,7 +321,7 @@ static void covers_start(void) {
     }
     cover_id_n = 0;
     for (int i = 0; i < games_n && cover_id_n < COVER_PER_RUN; i++)
-        if (games_is_game_id(games_found[i].id))
+        if (games_is_ps3_id(games_found[i].id))
             orbit_copy(cover_ids[cover_id_n++], sizeof(cover_ids[0]), games_found[i].id);
     pthread_t t;
     covers_running = 1;
@@ -350,6 +429,11 @@ static void move_cursor(int dir) {
     }
     local.side = i;
     cursor[local.tab] = rows[i];
+    if (follow_selection || write_after || state.fm_wait) { /* 1.5.1: you chose another chat */
+        follow_selection = friend_follow = 0;
+        write_after = 0;
+        app_friend_cancel(&application);
+    }
     activate_row(&rows[i]);
 }
 /* after a snapshot: find the remembered row again */
@@ -363,13 +447,23 @@ static void sync_cursor(void) {
     if (follow_selection) {
         const UiGroup *g = sel_group();
         if (g) {
+            /* 1.5.1: the chat is listed on its own tab (Messages / Servers), which is often not the
+             * one shown: X on a friend starts on the Friends tab. Look there and switch to it. */
             int kind = g->kind == GK_DM ? ROW_DM : ROW_CHANNEL;
-            for (int i = 0; i < n; i++)
-                if (rows[i].kind == kind && rows[i].a == g->link && rows[i].b == g->id &&
-                    (kind == ROW_DM || rows[i].c == state.channel)) {
-                    local.tab = g->kind == GK_DM ? TAB_MESSAGES : TAB_SERVERS;
+            int tab = g->kind == GK_DM ? TAB_MESSAGES : TAB_SERVERS;
+            static UiRow other[96];
+            const UiRow *list = rows;
+            int m = n;
+            if (tab != local.tab) {
+                m = ui_rows(&state, tab, other, 96);
+                list = other;
+            }
+            for (int i = 0; i < m; i++)
+                if (list[i].kind == kind && list[i].a == g->link && list[i].b == g->id &&
+                    (kind == ROW_DM || list[i].c == state.channel)) {
+                    local.tab = tab;
                     local.side = i;
-                    cursor[local.tab] = rows[i];
+                    cursor[tab] = list[i];
                     follow_selection = 0;
                     return;
                 }
@@ -1176,7 +1270,8 @@ static void list_build(void) {
             list_add(11, T(g->own && g->perms == P_ALL ? (g->kind == GK_DM ? T_M_DELETE_DM : T_M_DELETE_SERVER)
                                                         : (g->kind == GK_DM ? T_M_LEAVE_DM : T_M_LEAVE_SERVER)),
                      g->name, LI_DANGER, 0);
-        list_add(12, T(T_M_QUIT), T(T_M_QUIT_SUB), 0, 0);
+        if (CAN_QUIT)
+            list_add(12, T(T_M_QUIT), T(T_M_QUIT_SUB), 0, 0);
         break;
     }
     case LK_CREATE:
@@ -1423,6 +1518,7 @@ static void list_build(void) {
         char t[200], s[160];
         snprintf(s, sizeof(s), "ORBIT %s", ORBIT_VERSION);
         list_add(-1, s, NULL, LI_HEADER, 0);
+        list_add(9, T(T_NEW_SHOW), NULL, 0, 0); /* 1.5.1: open "What's new" again */
         int busy = upd.state == UP_CHECKING || upd.state == UP_DOWNLOADING;
         list_add(1, T(upd.state == UP_CHECKING ? T_UPD_CHECKING : T_UPD_CHECK), NULL, busy ? LI_DISABLED : 0, 0);
         if (upd.state == UP_CURRENT) {
@@ -1776,6 +1872,12 @@ static void list_build(void) {
         list_add(4, T(T_MOD_DISMISS), NULL, 0, 0);
         break;
     }
+    case LK_CRASH:
+        list_add(-1, T(T_CRASH_SUB), NULL, LI_HEADER, 0);
+        for (int i = 0; i < crash_n; i++)
+            list_add(-1, crash_lines[i], NULL, LI_DISABLED, 0);
+        list_add(1, T(T_H_OK), NULL, 0, 0);
+        break;
     case LK_CONFIRM:
         list_add(1, T(T_CONFIRM_YES), NULL, LI_DANGER, 0);
         list_add(0, T(T_H_CANCEL), NULL, 0, 0);
@@ -1866,6 +1968,11 @@ static void list_choose(void) {
         return;
     const UiGroup *g = sel_group();
     int id = it->id, a = local.list_arg;
+    {
+        char step[64];
+        snprintf(step, sizeof(step), "menu %d item %d", local.list_kind, id);
+        trace_step(step);
+    }
     UiProfile me = state.me;
     UiSettings set = state.set;
     cJSON *q;
@@ -2161,6 +2268,11 @@ static void list_choose(void) {
         app_set_settings(&application, &set);
         break;
     case LK_UPDATE:
+        if (id == 9) {
+            list_close();
+            local.page = PAGE_NEWS;
+            return;
+        }
         if (id == 1 || id == 2)
             upd_start(id - 1, 0);
         else if (id == 3)
@@ -2582,6 +2694,9 @@ static void list_choose(void) {
         }
         return;
     }
+    case LK_CRASH:
+        list_close();
+        return;
     case LK_CONFIRM:
         if (id == 1)
             do_confirmed();
@@ -2599,6 +2714,15 @@ static void list_choose(void) {
         return;
     }
     list_build();
+}
+/* 1.5.1: "What's new" was shown for this version (startup check in main) */
+#define NEWS_SEEN APPDIR "/data/news-seen.txt"
+static void news_seen(void) {
+    FILE *f = fopen(NEWS_SEEN, "w");
+    if (f) {
+        fputs(ORBIT_VERSION "\n", f);
+        fclose(f);
+    }
 }
 static void message_actions(void) {
     if (local.msg_sel >= 0 && local.msg_sel < state.message_count)
@@ -2675,8 +2799,14 @@ static void row_cross(const UiRow *r) {
         const UiFriend *f = friend_by_index(r->a);
         if (f && f->state == FR_INCOMING)
             app_friend_op(&application, f->i, "friend_respond", 1);
-        else if (f && f->state == FR_FRIENDS && !app_friend_message(&application, f->i))
-            follow_selection = 1;
+        else if (f && f->state == FR_FRIENDS && !app_friend_message(&application, f->i)) {
+            /* 1.5.1: straight to Messages; the chat is selected there as soon as it exists (at
+             * once for an existing one, else when it is made) and the keyboard opens for it */
+            local.tab = TAB_MESSAGES;
+            local.msg_mode = 0;
+            follow_selection = friend_follow = 1;
+            write_after = micros() + 20000000ull;
+        }
         break;
     }
     case ROW_SERVER: {
@@ -2900,7 +3030,7 @@ static void spotlight_action(unsigned b) {
         app_call_toggle(&application);
     if (b & B_CIRCLE)
         list_open(LK_MENU, T(T_H_MENU), 0, 0);
-    if (b & B_START)
+    if (CAN_QUIT && (b & B_START))
         running = 0;
 }
 static void action(unsigned b) {
@@ -2926,10 +3056,16 @@ static void action(unsigned b) {
     if (b & B_R2)
         app_call_mute(&application);
     switch (local.page) {
+    case PAGE_NEWS:
+        if (b & (B_CROSS | B_CIRCLE)) {
+            news_seen();
+            local.page = PAGE_CHAT;
+        }
+        return;
     case PAGE_WELCOME:
         if (b & (B_UP | B_DOWN))
             local.focus = !local.focus;
-        if (b & B_START)
+        if (CAN_QUIT && (b & B_START))
             running = 0;
         if (b & B_CROSS) {
             if (local.focus == 0)
@@ -3070,7 +3206,7 @@ static void action(unsigned b) {
         else
             list_open(LK_MENU, T(T_H_MENU), 0, 0);
     }
-    if (b & B_START)
+    if (CAN_QUIT && (b & B_START))
         running = 0;
 }
 /* depth of the current screen for transitions: 0 = a tab, 1.. = dialogs, +20 = keyboard */
@@ -3082,6 +3218,9 @@ static uint64_t micros(void) {
     return (uint64_t)sysGetSystemTime();
 }
 int main(void) {
+#ifdef ORBIT_PS4
+    ps4_games_sync(); /* first: no other thread runs yet and nothing is read from /app0 */
+#endif
     mkdir(APPDIR "/data", 0700);
     netInitialize();
     int netctl = netCtlInit();
@@ -3101,6 +3240,7 @@ int main(void) {
     sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_TIMEZONE, &tz);
     sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_SUMMERTIME, &summer);
     ui_set_timezone(tz + (summer ? 60 : 0));
+    trace_begin();
     if (app_start(&application, APPDIR "/data", ip, mask, gateway, user, ORBIT_PORT))
         return 1;
     app_set_netinfo(&application, netinfo);
@@ -3181,6 +3321,25 @@ int main(void) {
     ui_anim_wanted = anim_wanted;
     sfx_device_start(); /* UI sounds: own audio port; failure only means silence */
     local.page = state.profile ? PAGE_CHAT : PAGE_WELCOME;
+    /* 1.5.1: after an update, "What's new" once (not for a brand-new install: it has no profile) */
+    {
+        char seen[24] = "";
+        FILE *f = fopen(NEWS_SEEN, "r");
+        if (f) {
+            if (!fgets(seen, sizeof(seen), f))
+                seen[0] = 0;
+            fclose(f);
+        }
+        seen[strcspn(seen, "\r\n")] = 0;
+        if (strcmp(seen, ORBIT_VERSION)) {
+            if (state.profile)
+                local.page = PAGE_NEWS;
+            else
+                news_seen();
+        }
+    }
+    if (crash_n && state.profile) /* 1.5.1 crash trail: once, before anything else */
+        list_open(LK_CRASH, T(T_CRASH_TITLE), 0, 0);
     /* start where the last session ended: the chat that was open */
     {
         /* ORBIT NEXT: every start opens the Spotlight Home (the last chat is one press away) */
@@ -3256,6 +3415,11 @@ int main(void) {
     }
     int last_lang = i18n_lang();
     int heard_notes = -1, heard_dm = -1;
+#ifdef ORBIT_PS4
+    uint32_t told_time = 0; /* newest note already shown as a system notification */
+    char told_text[200] = "";
+    int told_init = 0;
+#endif
     int cover_ask_shown = 0, cloud_seen = CLOUD_IDLE;
     while (running) {
         sysUtilCheckCallback();
@@ -3268,6 +3432,26 @@ int main(void) {
             }
         }
         sync_cursor();
+        if (!follow_selection)
+            friend_follow = 0;
+        else if (friend_follow && !state.fm_wait && !sel_group() && local.tab == TAB_MESSAGES) {
+            follow_selection = friend_follow = 0; /* 1.5.1: no chat came (the app said why): */
+            write_after = 0;
+            UiRow fr[96]; /* open the row the cursor is on as usual */
+            activate_row(current_row(fr));
+        }
+        if (write_after) { /* 1.5.1: X on a friend: write as soon as the chat is on the screen */
+            UiRow wr[96];
+            const UiRow *r = current_row(wr);
+            const UiGroup *g = sel_group();
+            if (micros() > write_after || local.page != PAGE_CHAT || local.tab != TAB_MESSAGES)
+                write_after = 0;
+            else if (!follow_selection && !local.kb_active && g && g->kind == GK_DM && r &&
+                     r->kind == ROW_DM && r->a == g->link && r->b == g->id) {
+                write_after = 0;
+                keyboard(EDIT_MESSAGE, g->name, local.draft, 768, 2);
+            }
+        }
         if (!cover_ask_shown && state.profile && !state.set.covers_asked && local.page == PAGE_CHAT) {
             cover_ask_shown = 1; /* 1.3: first start: official covers yes/no, explained */
             covers_config_load();
@@ -3286,6 +3470,26 @@ int main(void) {
         }
         uint64_t now = micros();
         local.now = orbit_millis();
+        { /* 1.5.1: tell the others "... is typing" while the message keyboard is used (text changed
+             within the last 8 s), and stop at once when it closes */
+            static char seen[KB_TEXT];
+            static uint64_t changed_at, told_at;
+            static int told;
+            int typing = local.kb_active && kb_edit == EDIT_MESSAGE && local.kb_text[0];
+            if (typing && strcmp(seen, local.kb_text)) {
+                orbit_copy(seen, sizeof(seen), local.kb_text);
+                changed_at = local.now;
+            }
+            if (!typing)
+                seen[0] = 0;
+            int want = typing && local.now - changed_at < 8000;
+            if (want && (!told || local.now - told_at >= 1000)) {
+                app_typing(&application, 1);
+                told_at = local.now;
+            } else if (!want && told)
+                app_typing(&application, 0);
+            told = want;
+        }
         if (direction != repeat_direction) {
             repeat_direction = direction;
             repeat_at = now + 380000;
@@ -3384,6 +3588,21 @@ int main(void) {
             sfx_play(SFX_NOTIFY);
         else if (heard_dm >= 0 && state.unread_dm > heard_dm)
             sfx_play(SFX_MESSAGE);
+#ifdef ORBIT_PS4
+        /* 1.5.1: new notes (messages, invites, calls, friends) also as a PS4 system notification,
+         * so they show on the home screen and on top of other apps while ORBIT runs. The GoldHEN
+         * plugin stays quiet while ORBIT is open, so the app has to do it itself. */
+        if (state.note_count > 0) {
+            const UiNote *nn = &state.notes[state.note_count - 1];
+            if (nn->time != told_time || strcmp(nn->text, told_text)) {
+                if (told_init && !state.set.dnd)
+                    ps4_notify(nn->text);
+                told_time = nn->time;
+                orbit_copy(told_text, sizeof(told_text), nn->text);
+            }
+        }
+        told_init = 1;
+#endif
         heard_notes = state.note_count;
         heard_dm = state.unread_dm;
         if (state.sent_count != sent_count) {
@@ -3524,6 +3743,10 @@ int main(void) {
         pthread_join(games_tid, NULL);
     ui_set_games(NULL, 0, 0);
     app_stop(&application);
+    trace_end();
+#ifdef ORBIT_PS4
+    ps4_exit(); /* everything is saved: the system closes the app (does not return) */
+#endif
     sysUtilUnregisterCallback(0);
     ioPadEnd();
     rsxFinish(context, 1);

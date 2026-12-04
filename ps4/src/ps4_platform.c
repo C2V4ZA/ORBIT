@@ -8,6 +8,8 @@
 #include "sysutil/sysutil.h"
 #include "ps4_host.h"
 #include "dns_fallback.h"
+#include <errno.h>
+#include <unistd.h>
 #include <arpa/inet.h>
 #include "orbit.h"
 #include <netdb.h>
@@ -307,13 +309,21 @@ ssize_t getrandom(void *buf, size_t n, unsigned flags) {
     size_t left = n;
     while (left) {
         size_t k = left > 64 ? 64 : left;
+        static int told; /* which source works on this console (libSceRandom is missing on some) */
         if (!rnd || rnd(p, k) < 0) {
             /* fallback: the FreeBSD kernel's arc4random sysctl (kern.arandom) */
             int mib[2] = {1, 37};
             size_t got = k;
-            if (sysctl(mib, 2, p, &got, NULL, 0) || got != k)
+            if (sysctl(mib, 2, p, &got, NULL, 0) || got != k) {
+                if (!(told & 4))
+                    told |= 4, ps4_log("random: no source works");
+                errno = EIO; /* never a stale EINTR: orbit_random would retry forever */
                 return -1;
-        }
+            }
+            if (!(told & 2))
+                told |= 2, ps4_log("random: kern.arandom");
+        } else if (!(told & 1))
+            told |= 1, ps4_log("random: sceRandomGetRandomNumber");
         p += k;
         left -= k;
     }
@@ -367,13 +377,35 @@ s32 sysUtilGetSystemParamString(s32 id, char *buf, u32 len) {
 }
 
 /* ---------- system notification (top-right bubble) ---------- */
+void ps4_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void ps4_notify(const char *text) {
-    OrbisNotificationRequest req;
+    static OrbisNotificationRequest req; /* 3 KB: not on the caller's stack */
+    static int logged;
     memset(&req, 0, sizeof(req));
     req.type = NotificationRequest;
     req.targetId = -1;
+    req.useIconImageUri = 1; /* 1.5.1: same request as the GoldHEN plugin (with the system icon) */
+    snprintf(req.iconUri, sizeof(req.iconUri), "%s", "cxml://psnotification/tex_icon_system");
     snprintf(req.message, sizeof(req.message), "%s", text);
-    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+    int rc = sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+    if (logged < 20) {
+        logged++;
+        ps4_log("notification rc %08X", (unsigned)rc);
+    }
+}
+
+/* 1.5.1: leave the app the way the system expects (returning from main looked like a crash) */
+void ps4_exit(void) {
+    ps4_log("exit requested (OPTIONS / menu)");
+    int32_t rc = sceSystemServiceLoadExec("exit", NULL);
+    /* on success the system ends the process within moments and this line is never reached */
+    ps4_log("LoadExec(exit) returned %08X", (unsigned)rc);
+    for (int i = 0; i < 30; i++) /* give a late system shutdown 3 s */
+        sceKernelUsleep(100000);
+    /* never hang on a frozen picture: end the process ourselves (the system may then show the
+     * app as closed unexpectedly, which is still better than a console stuck in ORBIT) */
+    ps4_log("exit fallback: _exit");
+    _exit(0);
 }
 
 /* ---------- start-up and diagnostics ---------- */
@@ -422,4 +454,213 @@ int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(
     if (!attr)
         pthread_attr_destroy(&own);
     return rc;
+}
+
+/* ---------- 1.5.1: installed games through GoldHEN ---------- */
+/* An app's sandbox cannot open /user/appmeta (errno 2 in the hardware log). GoldHEN gives
+ * homebrew a jailbreak call: syscall 500 with command 2 / 3 (GoldHEN Plugin SDK, MIT license,
+ * by SiSTRo and the GoldHEN team: see THIRD-PARTY-PS4.md; the call is written out here, the SDK
+ * library is not linked). ORBIT uses it only at start, before any other thread runs and before
+ * anything is read from /app0: while the rights are raised it only LISTS and READS the system's
+ * appmeta folders (never writes there); the copies are written to /data/orbit/appmeta after the
+ * rights are dropped again. Without GoldHEN nothing is called and the games list stays empty. */
+#include <dirent.h>
+#include <stdlib.h>
+#include <sys/time.h>
+#include "games.h"
+struct gh_jailbreak_backup { /* GoldHEN.h: struct jailbreak_backup */
+    uint32_t cr_uid, cr_ruid, cr_rgid, cr_groups;
+    uint64_t cr_paid;
+    uint64_t cr_caps[2];
+    void *cr_prison, *fd_cdir, *fd_jdir, *fd_rdir;
+};
+/* GoldHEN SDK Syscall.c orbis_syscall(500, cmd, data): the indirect syscall (rax 0, number in
+ * rdi); carry set = error, rax = errno */
+static long gh_cmd(uint64_t cmd, void *data) {
+    register uint64_t rdi __asm__("rdi") = 500;
+    register uint64_t rsi __asm__("rsi") = cmd;
+    register uint64_t rdx __asm__("rdx") = (uint64_t)(uintptr_t)data;
+    uint64_t rax = 0;
+    uint8_t failed;
+    __asm__ volatile("syscall\n\tsetc %1"
+                     : "+a"(rax), "=q"(failed), "+r"(rdi), "+r"(rsi), "+r"(rdx)
+                     :
+                     : "rcx", "r8", "r9", "r10", "r11", "memory", "cc");
+    return failed ? -(long)rax : (long)rax;
+}
+#define APPMETA_CACHE "/data/orbit/appmeta"
+#define APPMETA_FILE_MAX (8u * 1024 * 1024)
+typedef struct {
+    char id[10], dir[48];
+    long long sfo_size, icon_size;
+    long sfo_mtime, icon_mtime;
+} MetaEntry;
+static MetaEntry *meta;
+static int meta_n;
+static int jb_on(struct gh_jailbreak_backup *jb) {
+    memset(jb, 0, sizeof(*jb));
+    return (int)gh_cmd(2, jb);
+}
+static int jb_off(struct gh_jailbreak_backup *jb) {
+    int rc = (int)gh_cmd(3, jb);
+    if (rc)
+        ps4_log("appmeta: GoldHEN unjailbreak FAILED %d (the app keeps raised rights until it closes)", rc);
+    return rc;
+}
+static void meta_list(const char *root) { /* raised rights: list + stat only */
+    DIR *d = opendir(root);
+    if (!d) {
+        ps4_log("appmeta: open %s errno %d", root, errno);
+        return;
+    }
+    struct dirent *e;
+    while ((e = readdir(d)) && meta_n < 1024) {
+        if (strlen(e->d_name) != 9 || !games_is_ps4_id(e->d_name))
+            continue;
+        MetaEntry *m = &meta[meta_n];
+        memset(m, 0, sizeof(*m));
+        snprintf(m->id, sizeof(m->id), "%s", e->d_name);
+        snprintf(m->dir, sizeof(m->dir), "%s/%s", root, e->d_name);
+        struct stat st;
+        char p[80];
+        snprintf(p, sizeof(p), "%s/param.sfo", m->dir);
+        if (stat(p, &st) || st.st_size <= 0 || (unsigned long long)st.st_size > APPMETA_FILE_MAX)
+            continue;
+        m->sfo_size = st.st_size, m->sfo_mtime = (long)st.st_mtime;
+        snprintf(p, sizeof(p), "%s/icon0.png", m->dir);
+        if (!stat(p, &st) && st.st_size > 0 && (unsigned long long)st.st_size <= APPMETA_FILE_MAX)
+            m->icon_size = st.st_size, m->icon_mtime = (long)st.st_mtime;
+        int dup = 0;
+        for (int i = 0; i < meta_n && !dup; i++)
+            dup = !strcmp(meta[i].id, m->id);
+        if (!dup)
+            meta_n++;
+    }
+    closedir(d);
+}
+static int same_file(const char *path, long long size, long mtime) {
+    struct stat st;
+    return !stat(path, &st) && st.st_size == size && (long)st.st_mtime == mtime;
+}
+static size_t read_all(const char *path, unsigned char *buf, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    return n;
+}
+static int write_copy(const char *path, const unsigned char *buf, size_t n, long mtime) {
+    char tmp[96];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f)
+        return -1;
+    int bad = fwrite(buf, 1, n, f) != n;
+    bad |= fclose(f) != 0;
+    if (bad || rename(tmp, path)) {
+        remove(tmp);
+        return -1;
+    }
+    struct timeval tv[2] = {{mtime, 0}, {mtime, 0}}; /* keeps the "recently installed" order */
+    utimes(path, tv);
+    return 0;
+}
+void ps4_games_sync(void) {
+    DIR *gh = opendir("/data/GoldHEN"); /* GoldHEN's own folder: only then is syscall 500 GoldHEN's */
+    if (!gh) {
+        ps4_log("appmeta: no /data/GoldHEN folder (errno %d): GoldHEN not found, games list from the sandbox only",
+                errno);
+        return;
+    }
+    closedir(gh);
+    void (*old_sys)(int) = signal(SIGSYS, SIG_IGN); /* a missing syscall must not end the app */
+    long ver = gh_cmd(0, NULL);
+    ps4_log("appmeta: GoldHEN SDK version %08lX", (unsigned long)ver);
+    meta = calloc(1024, sizeof(*meta));
+    unsigned char *buf = malloc(APPMETA_FILE_MAX);
+    if (ver <= 0 || !meta || !buf) {
+        signal(SIGSYS, old_sys);
+        free(meta), free(buf);
+        meta = NULL;
+        return;
+    }
+    meta_n = 0;
+    struct gh_jailbreak_backup jb;
+    int refused = jb_on(&jb), stuck = 0; /* stuck: the rights could not be dropped again */
+    if (refused) {
+        ps4_log("appmeta: GoldHEN jailbreak refused %d", refused);
+    } else {
+        meta_list("/user/appmeta");
+        meta_list("/user/appmeta/external");
+        stuck = jb_off(&jb) != 0;
+    }
+    int rc = refused || stuck;
+    mkdir(APPMETA_CACHE, 0755);
+    int copied = 0, kept = 0, failed = 0;
+    /* copy what changed: read one title's two files with raised rights, write them without */
+    for (int i = 0; i < meta_n && !rc; i++) {
+        const MetaEntry *m = &meta[i];
+        char dst[96], src[96];
+        static const char *const names[2] = {"param.sfo", "icon0.png"};
+        const long long size[2] = {m->sfo_size, m->icon_size};
+        const long mtime[2] = {m->sfo_mtime, m->icon_mtime};
+        snprintf(dst, sizeof(dst), APPMETA_CACHE "/%s", m->id);
+        mkdir(dst, 0755);
+        for (int k = 0; k < 2 && !rc; k++) {
+            snprintf(dst, sizeof(dst), APPMETA_CACHE "/%s/%s", m->id, names[k]);
+            if (!size[k] || same_file(dst, size[k], mtime[k])) {
+                kept += size[k] != 0;
+                continue;
+            }
+            snprintf(src, sizeof(src), "%s/%s", m->dir, names[k]);
+            size_t n = 0;
+            if (jb_on(&jb)) {
+                rc = 1; /* refused now: stop copying, the old copies stay */
+                break;
+            }
+            n = read_all(src, buf, APPMETA_FILE_MAX);
+            if (jb_off(&jb)) {
+                rc = stuck = 1;
+                break;
+            }
+            if (n == (size_t)size[k] && !write_copy(dst, buf, n, mtime[k]))
+                copied++;
+            else
+                failed++;
+        }
+    }
+    /* titles no longer installed: their copies go (only when the list was read) */
+    int removed = 0;
+    DIR *c = !rc && meta_n ? opendir(APPMETA_CACHE) : NULL;
+    if (c) {
+        struct dirent *e;
+        char gone[64][10];
+        int ng = 0;
+        while ((e = readdir(c)) && ng < 64) {
+            if (strlen(e->d_name) != 9 || !games_is_ps4_id(e->d_name))
+                continue;
+            int found = 0;
+            for (int i = 0; i < meta_n && !found; i++)
+                found = !strcmp(meta[i].id, e->d_name);
+            if (!found)
+                snprintf(gone[ng++], sizeof(gone[0]), "%s", e->d_name);
+        }
+        closedir(c);
+        for (int i = 0; i < ng; i++) {
+            char p[96];
+            snprintf(p, sizeof(p), APPMETA_CACHE "/%s/param.sfo", gone[i]);
+            remove(p);
+            snprintf(p, sizeof(p), APPMETA_CACHE "/%s/icon0.png", gone[i]);
+            remove(p);
+            snprintf(p, sizeof(p), APPMETA_CACHE "/%s", gone[i]);
+            removed += rmdir(p) == 0;
+        }
+    }
+    ps4_log("appmeta: %d titles listed, %d files copied, %d unchanged, %d failed, %d removed, rights %s", meta_n,
+            copied, kept, failed, removed, stuck ? "NOT dropped" : refused ? "never raised" : "dropped");
+    signal(SIGSYS, old_sys);
+    free(buf);
+    free(meta);
+    meta = NULL;
 }

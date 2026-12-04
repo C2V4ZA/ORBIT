@@ -4,7 +4,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
-#define ORBIT_VERSION "1.5.0"
+#define ORBIT_VERSION "1.5.1"
 /* 1.3 crossplay: which console this build runs on (1 PS3, 2 PS4); sent with the profile and with
  * every public server listing, so Discover can show where a community is hosted */
 #ifdef ORBIT_PS4
@@ -193,6 +193,20 @@ typedef struct {
     } playing[ORBIT_USERS];
     OrbitStaged staged[ORBIT_STAGED];
     size_t img_quota; /* 1.5: max bytes of chat pictures kept (0 = no limit); oldest go first */
+    /* 1.5.1: "... is typing" per server and person: memory only, never saved, gone after 6 s */
+    struct {
+        uint64_t until;
+        int ch;
+    } typing[ORBIT_GROUPS][ORBIT_USERS];
+    /* 1.5.1: dm_peer requests (bit j of dm_want[i]: person i asked for a chat with j), memory only;
+     * the apps ask again at every connection */
+    uint32_t dm_want[ORBIT_USERS];
+    struct { /* ... for someone who has no account here yet (matched when they arrive and ask) */
+        int uid;
+        uint8_t pub[32];
+    } dm_want_pub[64];
+    int dm_want_pub_next;
+    int always_on; /* copied from orbit_always_on when the store opens */
 } OrbitStore;
 typedef struct {
     int user, proto, local, counted;
@@ -264,8 +278,13 @@ int orbit_discover(const char tag[17], int port, const char *broadcast, char ip[
                    unsigned timeout_ms);
 /* own LAN address from the routing table (no packet sent); 0 = found, not loopback */
 int orbit_route_ip(const char *probe_ip, char ip[16]);
+/* socket nonblocking on/off on every platform (PS4: SO_NBIO, not fcntl); 0 = ok */
+int orbit_socket_nonblock(int fd, int on);
 /* 1.5: picture limit for stores opened from now on (bytes, 0 = none; cloud servers) */
 extern size_t orbit_img_quota_default;
+/* 1.5.1: this host runs 24/7 (orbit-cloud): friends keep their private chats here, so messages and
+ * background notifications work while their consoles are off. Set before the app starts. */
+extern int orbit_always_on;
 cJSON *orbit_exchange(OrbitLink *link, const cJSON *req);
 /* Plain TCP with timeouts (DNS names allowed). Returns a blocking socket or -1. */
 int orbit_tcp_connect(const char *host, int port, char *reason, size_t capacity);
@@ -286,6 +305,7 @@ OrbitLink *orbit_wrap_group(int fd, const char *code, char *reason, size_t capac
 #endif
 #define ORBIT_DIRECTORY_PUB "eb9182b1de1e55c4f6e240dfa5e4b28ae6d3b61362562f6100f8d55963e9717b"
 #define ORBIT_CLOUD_RELAY "81.88.23.210:31400"
+#define ORBIT_CLOUD_RELAY_443 "81.88.23.210:443" /* same relay, for networks that block 31400 */
 /* 1.5: 24/7 servers for everyone (tools/orbit_cloud_manager.py); consoles only by default */
 #if defined(__PPU__) || defined(ORBIT_PS4)
 #define ORBIT_CLOUD_SERVERS_URL "http://81.88.23.210:8471"

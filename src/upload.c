@@ -52,9 +52,9 @@ static void reply(int fd, const char *status, const char *type, const char *body
     char head[256];
     size_t n = strlen(body);
     int k = snprintf(head, sizeof(head),
-                     "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
+                     "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %lu\r\nCache-Control: no-store\r\n"
                      "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-                     status, type, n);
+                     status, type, (unsigned long)n); /* the PS3 newlib has no %zu (no C99 formats) */
     send_all(fd, head, (size_t)k);
     send_all(fd, body, n);
 }

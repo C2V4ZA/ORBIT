@@ -213,12 +213,98 @@ int main(void) {
     CHECK(num(dm, "group") == gdm);
     cJSON_Delete(dm);
     CHECK(!strcmp(ekey(s, &b, "{\"op\":\"dm_create\",\"users\":[0]}"), "E_LOCAL_ONLY"));
+    /* 1.5.1: the friend opens the chat with the owner from their side: the same chat, no second one */
+    dm = ask(s, &b, "{\"op\":\"dm_owner\"}");
+    CHECK(ok(dm) && num(dm, "group") == gdm);
+    cJSON_Delete(dm);
+    CHECK(!strcmp(ekey(s, &c, "{\"op\":\"dm_owner\"}"), "E_NOT_FRIEND"));     /* request not accepted */
+    CHECK(!strcmp(ekey(s, &owner, "{\"op\":\"dm_owner\"}"), "E_NOT_FRIEND")); /* not with oneself */
+    printf("PASS: a friend opens the private chat with the console owner from their side (dm_owner)\n");
+    /* 1.5.1: friends' private chat on a 24/7 host: only when both asked, never with oneself */
+    {
+        char pb[65], pc[65];
+        orbit_hex(pb, s->data.user[ub].pub, 32);
+        orbit_hex(pc, s->data.user[uc].pub, 32);
+        snprintf(q, sizeof(q), "{\"op\":\"dm_peer\",\"pub\":\"%s\"}", pc);
+        CHECK(!strcmp(ekey(s, &b, q), "E_NOT_FRIEND")); /* a console's own host: not offered */
+        s->always_on = 1;
+        cJSON *p = ask(s, &b, q);
+        CHECK(ok(p) && num(p, "pending") == 1 && num(p, "group") == -1); /* Tom has not asked */
+        cJSON_Delete(p);
+        snprintf(q, sizeof(q), "{\"op\":\"dm_peer\",\"pub\":\"%s\"}", pb);
+        p = ask(s, &c, q);
+        int gp = num(p, "group");
+        CHECK(ok(p) && gp > 0 && s->data.group[gp].kind == GK_DM &&
+              s->data.group[gp].members == ((UINT32_C(1) << ub) | (UINT32_C(1) << uc)));
+        cJSON_Delete(p);
+        snprintf(q, sizeof(q), "{\"op\":\"dm_peer\",\"pub\":\"%s\"}", pc);
+        p = ask(s, &b, q);
+        CHECK(ok(p) && num(p, "group") == gp); /* the same chat, not a second one */
+        cJSON_Delete(p);
+        CHECK(!strcmp(ekey(s, &b, "{\"op\":\"dm_peer\",\"pub\":\"00\"}"), "E_NOT_FRIEND"));
+        {   /* someone without an account here yet: remembered, not an error */
+            char far[160];
+            snprintf(far, sizeof(far), "{\"op\":\"dm_peer\",\"pub\":\"%064d\"}", 7);
+            cJSON *pf = ask(s, &b, far);
+            CHECK(ok(pf) && num(pf, "pending") == 1);
+            cJSON_Delete(pf);
+        }
+        snprintf(q, sizeof(q), "{\"op\":\"dm_peer\",\"pub\":\"%s\"}", pb);
+        CHECK(!strcmp(ekey(s, &b, q), "E_NOT_FRIEND")); /* not with oneself */
+        CHECK(!strcmp(ekey(s, &owner, q), "E_NOT_FRIEND")); /* the operator cannot make one */
+        snprintf(q, sizeof(q), "{\"op\":\"send\",\"group\":%d,\"channel\":0,\"text\":\"cloud hi\"}", gp);
+        CHECK(okd(s, &c, q));
+        snprintf(q, sizeof(q), "{\"op\":\"history\",\"group\":%d,\"channel\":0,\"after\":0}", gp);
+        CHECK(!strcmp(ekey(s, &owner, q), "E_NO_ACCESS")); /* the host's owner cannot read it in the app */
+        cJSON *h0 = ask(s, &b, q);
+        cJSON *m00 = cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "messages"), 0);
+        CHECK(m00 && !strcmp(orbit_string(m00, "text"), "cloud hi"));
+        cJSON_Delete(h0);
+        cJSON *hl = ask(s, &b, "{\"op\":\"hello\",\"protocol\":11}");
+        CHECK(num(hl, "always") == 1);
+        cJSON_Delete(hl);
+        s->always_on = 0;
+        printf("PASS: friends' private chat on a 24/7 host (dm_peer): made only when both ask, one chat, "
+               "not for the operator, messages arrive\n");
+    }
     cJSON *gl = ask(s, &b, "{\"op\":\"groups\"}");
     cJSON *gd = find_group(gl, gdm);
     CHECK(gd && num(gd, "kind") == GK_DM && cJSON_GetArraySize(cJSON_GetObjectItem(gd, "dm")) == 1);
     cJSON_Delete(gl);
+    /* 1.5.1: "... is typing": the other member sees it, the writer and outsiders do not, sending ends it */
+    {
+        snprintf(q, sizeof(q), "{\"op\":\"typing\",\"group\":%d,\"channel\":0,\"on\":1}", gdm);
+        CHECK(okd(s, &b, q));
+        CHECK(!strcmp(ekey(s, &c, q), "E_NO_ACCESS")); /* not in the chat */
+        snprintf(q, sizeof(q), "{\"op\":\"typing\",\"group\":%d,\"channel\":9,\"on\":1}", gdm);
+        CHECK(!strcmp(ekey(s, &b, q), "E_NO_CHANNEL"));
+        cJSON *tl = ask(s, &owner, "{\"op\":\"groups\"}");
+        cJSON *t0 = cJSON_GetArrayItem(cJSON_GetObjectItem(tl, "typing"), 0);
+        CHECK(t0 && num(t0, "group") == gdm && num(t0, "channel") == 0 &&
+              !strcmp(orbit_string(t0, "name"), s->data.user[ub].name) && orbit_string(t0, "oid")[0]);
+        cJSON_Delete(tl);
+        tl = ask(s, &b, "{\"op\":\"groups\"}");
+        CHECK(!cJSON_GetObjectItem(tl, "typing")); /* never oneself */
+        cJSON_Delete(tl);
+        tl = ask(s, &c, "{\"op\":\"groups\"}");
+        CHECK(!cJSON_GetObjectItem(tl, "typing")); /* not a member: sees nothing */
+        cJSON_Delete(tl);
+        snprintf(q, sizeof(q), "{\"op\":\"typing\",\"group\":%d,\"channel\":0,\"on\":0}", gdm);
+        CHECK(okd(s, &b, q));
+        tl = ask(s, &owner, "{\"op\":\"groups\"}");
+        CHECK(!cJSON_GetObjectItem(tl, "typing")); /* stopped */
+        cJSON_Delete(tl);
+        snprintf(q, sizeof(q), "{\"op\":\"typing\",\"group\":%d,\"channel\":0,\"on\":1}", gdm);
+        CHECK(okd(s, &b, q));
+    }
     snprintf(q, sizeof(q), "{\"op\":\"send\",\"group\":%d,\"channel\":0,\"text\":\"Yo bro wanna play some GTA?\"}", gdm);
     CHECK(okd(s, &b, q));
+    {
+        cJSON *tl = ask(s, &owner, "{\"op\":\"groups\"}");
+        CHECK(!cJSON_GetObjectItem(tl, "typing")); /* the message arrived: no longer typing */
+        cJSON_Delete(tl);
+        printf("PASS: typing indicator: members see who writes, not the writer or outsiders, ends on send/stop\n");
+    }
     /* C is not in the chat */
     snprintf(q, sizeof(q), "{\"op\":\"history\",\"group\":%d,\"channel\":0,\"after\":0}", gdm);
     CHECK(!strcmp(ekey(s, &c, q), "E_NO_ACCESS"));

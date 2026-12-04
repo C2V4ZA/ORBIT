@@ -73,6 +73,27 @@ static void *server(void *arg) {
         req[n] = 0;
         char path[256] = "";
         sscanf(req, "GET %255s", path);
+        if (!strncmp(req, "POST /v1/create ", 16)) {
+            /* 1.5.1: like the 24/7 manager: a numeric Content-Length is required (the PS3 printed
+             * "%zu" literally), and the reply comes only after a new server is ready (seconds) */
+            const char *cl = strstr(req, "Content-Length: ");
+            char *end = NULL;
+            long want = cl ? strtol(cl + 16, &end, 10) : -1;
+            if (!cl || end == cl + 16 || (*end != '\r' && *end != '\n') || want <= 0) {
+                reply(c, 400, "", "{\"ok\":false,\"error\":\"name\"}", 28, 28);
+                close(c);
+                continue;
+            }
+            const char *body = strstr(req, "\r\n\r\n") + 4;
+            long have = (long)(req + n - body);
+            while (have < want && (k = (int)recv(c, req + n, sizeof(req) - 1 - n, 0)) > 0)
+                n += k, have += k;
+            sleep(7);
+            const char *ok = "{\"ok\":true,\"invite\":\"AAAA-BBBB-CCCC-DDDD-EEEE\"}";
+            reply(c, have == want ? 200 : 400, "", ok, (long)strlen(ok), (long)strlen(ok));
+            close(c);
+            continue;
+        }
         if (!strcmp(path, "/latest/orbit-update.json"))
             reply(c, 302, "Location: /real/orbit-update.json\r\n", "", 0, 0);
         else if (!strcmp(path, "/real/orbit-update.json"))
@@ -169,6 +190,21 @@ int main(void) {
     }
     assert(update_parse("{}", 2, pub, "en", &info) == UPD_E_FORMAT);
     assert(update_parse("not json", 8, pub, "en", &info) == UPD_E_FORMAT);
+
+    /* 1.5.1: the 24/7 create request: numeric Content-Length, a reply that takes 7 s */
+    {
+        char curl[200], rbuf[256];
+        size_t rn = 0;
+        int status = -1;
+        snprintf(curl, sizeof(curl), "%s/v1/create", base);
+        const char *body = "{\"name\":\"Test\",\"lang\":\"de\",\"full\":true}";
+        /* the 3-second wait (1.5.0) gave up before the reply: "cannot reach the ORBIT cloud" */
+        assert(http_post(curl, body, strlen(body), rbuf, sizeof(rbuf) - 1, &rn) == UPD_E_NET);
+        assert(http_post_wait(curl, body, strlen(body), rbuf, sizeof(rbuf) - 1, &rn, 95000, &status) == UPD_OK);
+        rbuf[rn] = 0;
+        assert(status == 200 && strstr(rbuf, "AAAA-BBBB-CCCC-DDDD-EEEE"));
+        puts("PASS: 24/7 create request: numeric Content-Length, a 7 s reply is waited for");
+    }
 
     /* over HTTP, with a relative redirect */
     char murl[200];

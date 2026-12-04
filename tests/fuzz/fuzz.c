@@ -11,10 +11,12 @@
 #include "cJSON.h"
 #include "covers.h"
 #include "directory.h"
+#include "dmseal.h"
 #include "gif.h"
 #include "i18n.h"
 #include "image.h"
 #include "monocypher.h"
+#include "notify_core.h"
 #include "orbit.h"
 #include "sealed.h"
 #include "update.h"
@@ -193,6 +195,8 @@ static void rq_reset(void) {
     }
     rq_store = calloc(1, sizeof(*rq_store));
     orbit_store_open(rq_store, NULL); /* in memory, nothing written */
+    static unsigned resets;
+    rq_store->always_on = resets++ & 1; /* 1.5.1: every second round a 24/7 host (dm_peer) */
     memcpy(rq_store->server_id, "00112233aabbccdd", 17);
     rq_sign_in(&rq_owner, "Alex", 1);
     rq_sign_in(&rq_guest, "Mika", 2);
@@ -208,7 +212,7 @@ static void rq_reset(void) {
 static const char *const ops[] = {
     "add_member", "audit", "ban", "bind_device", "blob_put", "browse", "category_add", "category_remove",
     "category_update", "channel_add", "channel_remove", "channel_update", "create", "delete", "device",
-    "dm_create", "edit", "forget_token", "friend", "friend_block", "friend_block_pub", "friend_out",
+    "dm_create", "dm_owner", "dm_peer", "typing", "edit", "forget_token", "friend", "friend_block", "friend_block_pub", "friend_out",
     "friend_remove", "friend_respond", "friend_unblock", "friends", "groups", "hello", "history", "home",
     "invitations", "invite", "invite_user", "join", "join_public", "kick", "leave", "login", "logout",
     "member_roles", "members", "pic", "profile", "react", "register", "remember", "remove_msg", "report",
@@ -333,6 +337,51 @@ static int wire_check(void) {
     return 0;
 }
 
+/* 1.5.1: what the background payload / game plugin reads: the app's notify.cfg and the host's
+ * message frames (network input for a process with no sanitizer on the console) */
+/* 1.5.1 E2EE: what a host puts into a 1:1 chat's message text (dmseal_open must refuse it safely) */
+static uint8_t dm_key[32], dm_pub[32];
+static char dm_valid[DMSEAL_WIRE_MAX + 1];
+static void dm_setup(void) {
+    uint8_t seed[32], sec[64], other_sec[64], other_pub[32], nonce[24] = {9};
+    memset(seed, 5, sizeof(seed));
+    crypto_eddsa_key_pair(sec, dm_pub, seed);
+    memset(seed, 6, sizeof(seed));
+    crypto_eddsa_key_pair(other_sec, other_pub, seed);
+    dmseal_key(dm_key, sec, dm_pub, other_pub);
+    dmseal_seal(dm_valid, sizeof(dm_valid), dm_key, dm_pub, "Hallo, bis gleich!", nonce);
+}
+static int t_dmseal(const uint8_t *d, size_t n) {
+    char wire[1024], out[DMSEAL_MAX_TEXT + 1];
+    if (n >= sizeof(wire))
+        n = sizeof(wire) - 1;
+    memcpy(wire, d, n);
+    wire[n] = 0;
+    int rc = dmseal_open(out, sizeof(out), dm_key, dm_pub, wire);
+    if (rc == 0 && strlen(out) > DMSEAL_MAX_TEXT)
+        abort();
+    char small[16];
+    (void)dmseal_open(small, sizeof(small), dm_key, dm_pub, wire);
+    (void)dmseal_split(wire, n % (DMSEAL_MAX_TEXT + 1));
+    return 0;
+}
+static int t_notify(const uint8_t *d, size_t n) {
+    static NotifyConfig c;
+    NotifyEvent e;
+    char out[200];
+    if (!notify_parse(&c, (const char *)d, n) && c.hosts >= 0 && c.hosts <= NOTIFY_HOSTS) {
+        memset(&e, 0, sizeof(e));
+        e.dm = n & 1;
+        if (c.hosts)
+            (void)notify_wanted(&c, &c.host[0], &e);
+        notify_format(&c, &e, (int)(n % 5) + 1, 1, 1, out, sizeof(out));
+    }
+    if (!notify_event(&e, d, n)) {
+        memset(&c, 0, sizeof(c));
+        notify_format(&c, &e, 1, 1, 1, out, sizeof(out));
+    }
+    return 0;
+}
 typedef struct {
     const char *name;
     int (*fn)(const uint8_t *, size_t);
@@ -340,7 +389,7 @@ typedef struct {
 static const Target targets[] = {
     {"request", t_request}, {"invite", t_invite}, {"image", t_image},   {"gif", t_gif},
     {"avatar", t_avatar},   {"b64", t_b64},       {"covers", t_covers}, {"update", t_update},
-    {"directory", t_directory}, {"sealed", t_sealed}, {"wire", t_wire},
+    {"directory", t_directory}, {"sealed", t_sealed}, {"wire", t_wire}, {"notify", t_notify}, {"dmseal", t_dmseal},
 };
 #define NT ((int)(sizeof(targets) / sizeof(targets[0])))
 
@@ -420,6 +469,16 @@ static void seeds_for(const char *t) {
         const char *m = "{\"version\":\"1.3.0\",\"url\":\"https://example.invalid/o.pkg\",\"size\":100,"
                         "\"sha256\":\"00\",\"notes\":{\"de\":\"x\"},\"sig\":\"00\"}";
         add_seed(m, strlen(m));
+    } else if (!strcmp(t, "notify")) {
+        const char *cfg = "ORBITNOTIFY\t1\non\t1\ndm\t1\nserver\t1\npreview\t1\nbusy\t0\n"
+                          "t_dm\tORBIT \xc2\xb7 New message\nt_server\tORBIT \xc2\xb7 %s \xe2\x80\xba #%c\n"
+                          "t_from\tNew message from %u\nt_many_from\t%n new messages from %u\nt_many\t%n new\n"
+                          "host\t0.0.0.0\t0\t81.88.23.210\t443\t0011223344556677\t8899aabbccddeeff\t"
+                          "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\t0123456789abcdef\n"
+                          "mute\t0123456789abcdef\t2\n";
+        add_seed(cfg, strlen(cfg));
+        static const char ev[] = "Md\x1f" "3\x1f" "0\x1f" "Kim\x1f" "Lounge\x1f" "general\x1f" "yo bro";
+        add_seed(ev, sizeof(ev) - 1);
     } else if (!strcmp(t, "directory")) {
         const char *m = "{\"communities\":[{\"server\":\"00112233aabbccdd\",\"id\":1,\"name\":\"Spieleabend\","
                         "\"desc\":\"x\",\"members\":3,\"games\":[\"BLES00001\"],\"invite\":\"EZB3C-R9EJH-45KKC-FUR94\","
@@ -432,6 +491,9 @@ static void seeds_for(const char *t) {
         add_seed(hello, sizeof(hello));
         add_seed("{\"op\":\"hello\"}\n", 16);
         add_seed("ORBIT7?0123456789abcdef", 23);
+    } else if (!strcmp(t, "dmseal")) {
+        dm_setup();
+        add_seed(dm_valid, strlen(dm_valid));
     } else if (!strcmp(t, "sealed")) {
         seal_setup();
         add_seed(seal_valid, (size_t)seal_valid_n);

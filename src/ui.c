@@ -513,8 +513,15 @@ static int hint(int x, int y, int kind, const char *key, const char *label) {
     } else if (kind == -3) {
         dpad(x, y, 0);
         end = x + 28;
-    } else
+    } else {
+#ifdef ORBIT_PS4 /* 1.5.1: the PS4 pad names (SELECT is the touchpad, START is OPTIONS) */
+        if (key && !strcmp(key, "SELECT"))
+            key = "TOUCHPAD";
+        else if (key && !strcmp(key, "START"))
+            key = "OPTIONS";
+#endif
         end = key_cap(x, y, key);
+    }
     int after = text(end + 9, y + 5, 17, C_MUTED, label, 300);
     return after + 30;
 }
@@ -1368,10 +1375,33 @@ static int has_reactions(const UiMessage *m) {
             return 1;
     return 0;
 }
+/* 1.5.1: a small padlock, closed (end-to-end encrypted) or open (not encrypted) */
+static void lock_icon(int x, int y, uint32_t c, int open) {
+    rrect(x, y + 7, 12, 9, 2, c);
+    if (open) {
+        box(x + 8, y, 2, 7, c);
+        box(x + 2, y, 8, 2, c);
+        box(x + 2, y, 2, 3, c);
+    } else {
+        box(x + 2, y + 1, 2, 6, c);
+        box(x + 8, y + 1, 2, 6, c);
+        box(x + 2, y + 1, 8, 2, c);
+    }
+}
+/* a tinted pill with a padlock and a short label; returns its right edge */
+static int lock_pill(int x, int y, uint32_t c, int open, const char *label) {
+    int w = text_width(label, 13) + 36;
+    rrect(x, y, w, 24, 12, blend(C_BG, c, 46));
+    lock_icon(x + 10, y + 3, c, open);
+    text(x + 28, y + 4, 13, c, label, w);
+    return x + w;
+}
 static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, const UiChannel *h) {
     char title[140], sub[260];
     if (g->kind == GK_DM) {
-        bold(380, 34, 28, C_TEXT, g->name, 600);
+        int ne = bold(380, 34, 28, C_TEXT, g->name, 520);
+        if (s->e2ee && g->ndm == 1)
+            lock_pill(ne + 14, 38, C_OK, 0, T(T_E2EE_ON));
         if (g->ndm == 1)
             snprintf(sub, sizeof(sub), "%s%s%s", status_label(g->dm[0].status), g->dm[0].oid[0] ? "  ·  " : "",
                      g->dm[0].oid);
@@ -1399,7 +1429,7 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
         text(1232 - w, 80, 14, C_OK, line, w + 4);
     }
     box(372, 110, 860, 1, C_LINE);
-    int top = 124, bottom = l->reply_id || l->edit_id ? 552 : 584;
+    int top = 124, bottom = (l->reply_id || l->edit_id ? 552 : 584) - (s->typing_n ? 24 : 0);
     if (!s->message_count) {
         if (s->loading)
             center(802, 320, 18, C_MUTED, T(T_LOADING), 0);
@@ -1421,10 +1451,24 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
         int y = bottom, last = s->message_count - 1 - l->history_offset;
         if (last < 0)
             last = 0;
+        /* 1.5.1 end-to-end encrypted chat: older messages from before the encryption get one
+         * divider ("encrypted from here on") instead of a mark each; a message that is not
+         * encrypted although encrypted ones came before gets a warning pill */
+        int first_enc = -1, divider = -1;
+        if (s->e2ee) {
+            for (int k = 0; k < s->message_count && first_enc < 0; k++)
+                if (!s->messages[k].plain && !(s->messages[k].flags & MF_DELETED))
+                    first_enc = k;
+            for (int k = 0; k < first_enc && divider < 0; k++)
+                if (s->messages[k].plain == 1)
+                    divider = first_enc;
+        }
         for (int i = last; i >= 0 && y > top; i--) {
             const UiMessage *m = &s->messages[i];
+            int warn = m->plain == 1 && first_enc >= 0 && i > first_enc;
+            int sep = i == divider ? 44 : 0;
             int grouped = i > 0 && !strcmp(s->messages[i - 1].name, m->name) &&
-                          m->time - s->messages[i - 1].time < 300 && !m->reply &&
+                          m->time - s->messages[i - 1].time < 300 && !m->reply && !warn && !sep &&
                           !(l->msg_mode && (l->msg_sel == i || l->msg_sel == i - 1));
             const char *body = m->blocked ? T(T_BLOCKED_MESSAGE)
                                : (m->flags & MF_DELETED) ? T(T_DELETED_MESSAGE)
@@ -1443,8 +1487,15 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
             if (count > 14)
                 count = 14;
             int extra = (m->reply ? 24 : 0) + (has_reactions(m) ? 32 : 0) + (m->pending ? 20 : 0) + (pic ? ph + 10 : 0);
-            int h = count * 27 + (grouped ? 6 : 40) + extra;
-            int y0 = y - h;
+            int h = count * 27 + (grouped ? 6 : 40) + extra + sep;
+            int y0 = y - h + sep;
+            if (sep && y0 - sep + 6 >= top) {
+                const char *lab = T(T_E2EE_FROM_HERE);
+                int w = text_width(lab, 13) + 36, px = 802 - w / 2, py = y0 - sep + 8;
+                box(400, py + 12, px - 412, 1, C_LINE);
+                box(px + w + 12, py + 12, 1204 - px - w - 12, 1, C_LINE);
+                lock_pill(px, py, C_OK, 0, lab);
+            }
             if (l->msg_mode && l->msg_sel == i)
                 rrect(374, y0 - 2, 856, h + 2, 10, blend(C_BG, C_ACCENT, 40));
             if (!grouped) {
@@ -1460,7 +1511,9 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
                         size_t n = strlen(t);
                         snprintf(t + n, sizeof(t) - n, "  %s", T(T_EDITED));
                     }
-                    text(e + 10, y0 + 7, 13, C_DIM, t, 260);
+                    int te = text(e + 10, y0 + 7, 13, C_DIM, t, 260);
+                    if (warn)
+                        lock_pill(te + 12, y0 + 3, C_WARN, 1, T(T_E2EE_PLAIN));
                 }
             }
             int ty = y0 + (grouped ? 3 : 32);
@@ -1485,7 +1538,10 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
                     text(450, ty, 14, C_MUTED, q, 720);
                 ty += 24;
             }
-            uint32_t bc = m->blocked || (m->flags & MF_DELETED) ? C_DIM : m->pending ? C_MUTED : 0xdfe3e8;
+            uint32_t bc = m->blocked || (m->flags & MF_DELETED) ? C_DIM
+                          : m->plain == 2                           ? C_WARN
+                          : m->pending                              ? C_MUTED
+                                                                    : 0xdfe3e8;
             for (int r = 0; r < count; r++)
                 if (ty + r * 27 >= top)
                     text(438, ty + r * 27, 19, bc, text_rows[r], 780);
@@ -1508,7 +1564,7 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
             }
             if (m->pending && ty >= top)
                 text(438, ty, 13, C_WARN, T(T_PENDING_DELIVERY), 600);
-            y = y0 - 6;
+            y = y0 - sep - 6;
         }
         if (l->history_offset && !l->msg_mode) {
             char more[64];
@@ -1517,6 +1573,19 @@ static void chat_view(const UiState *s, const UiLocal *l, const UiGroup *g, cons
             rrect(1232 - w, bottom - 46, w, 30, 15, C_ACCENT);
             text(1246 - w, bottom - 41, 14, 0xffffff, more, w);
         }
+    }
+    if (s->typing_n) { /* 1.5.1: "... is typing" */
+        char line[200];
+        if (s->typing_n == 1)
+            TF(line, sizeof(line), T_TYPING_ONE, s->typing[0]);
+        else if (s->typing_n == 2)
+            TF(line, sizeof(line), T_TYPING_TWO, s->typing[0], s->typing[1]);
+        else
+            orbit_copy(line, sizeof(line), T(T_TYPING_MANY));
+        int ty = l->reply_id || l->edit_id ? 532 : 564, dots = (int)(l->now / 300 % 3);
+        for (int i = 0; i < 3; i++)
+            rrect(384 + i * 10, ty + 7, 6, 6, 3, i == dots ? C_ACCENT : C_DIM);
+        text(420, ty, 14, C_MUTED, line, 760);
     }
     /* composer */
     int online = g->own || g->state == LINK_ONLINE;
@@ -1759,10 +1828,32 @@ static void friend_view(const UiState *s, const UiFriend *f) {
         text(400 + text_width(line, 18) + 16, y + 3, 14, C_DIM, auto_, 300);
         y += 40;
     }
-    const char *info = f->state == FR_INCOMING ? T(T_FRIEND_INFO_IN)
-                       : f->state == FR_OUTGOING ? T(T_FRIEND_INFO_OUT)
-                       : f->user < 0             ? T(T_FRIEND_INFO_WAIT)
-                                                 : T(T_FRIEND_INFO_OK);
+    if (f->state == FR_FRIENDS) {
+        /* 1.5.1: what you can do with a friend, as buttons (X writes, also when their console
+         * is off: the chat is on the ORBIT Cloud) instead of a line of text */
+#ifdef ORBIT_PS4
+        const char *sel = "TOUCHPAD";
+#else
+        const char *sel = "SELECT";
+#endif
+        static const int kind[4] = {K_CROSS, -1, K_TRIANGLE, K_CIRCLE};
+        static const int label[4] = {T_H_MESSAGE_FRIEND, T_H_CALL, T_H_TO_SERVER, T_H_MENU};
+        int x = 380;
+        for (int i = 0; i < 4; i++) {
+            int icon = kind[i] < 0 ? text_width(sel, 13) + 16 : 28;
+            int w = 18 + icon + 9 + text_width(T(label[i]), 17) + 20;
+            if (x + w > 1226)
+                break;
+            rrect(x, y, w, 56, 16, i == 0 ? blend(C_SURF, C_ACCENT, 80) : C_SURF);
+            if (i == 0)
+                rrect(x + 1, y + 1, 4, 54, 2, C_ACCENT);
+            hint(x + 18, y + 14, kind[i], kind[i] < 0 ? "SELECT" : NULL, T(label[i]));
+            x += w + 12;
+        }
+        (void)s;
+        return;
+    }
+    const char *info = f->state == FR_INCOMING ? T(T_FRIEND_INFO_IN) : T(T_FRIEND_INFO_OUT);
     wrapped(380, y, 16, C_MUTED, info, 840, 3, 8);
     (void)s;
 }
@@ -1897,6 +1988,8 @@ static void settings_view(const UiState *s, int which) {
         snprintf(v[rows++], sizeof(v[0]), "%s %s  ·  %s %d", T(T_VERSION_WORD), ORBIT_VERSION, T(T_PROTOCOL_WORD), ORBIT_PROTOCOL);
         labels[rows] = T(T_ABOUT_TITLE);
         orbit_copy(v[rows++], sizeof(v[0]), T(T_ABOUT_TEXT));
+        labels[rows] = T(T_THANKS); /* 1.5.1: the tester who tried every PS4 build */
+        orbit_copy(v[rows++], sizeof(v[0]), T(T_THANKS_TEXT));
         labels[rows] = T(T_LICENSE);
         snprintf(v[rows++], sizeof(v[0]), "GPL-3.0  ·  mbedTLS, Monocypher, cJSON, FreeType");
         /* GameTDB asks software that uses its artwork to link to it (docs/next/COVERS.md) */
@@ -1948,10 +2041,25 @@ static void action_view(const UiState *s, int id) {
 }
 #include "ui_next.c"
 /* ---------- content dispatcher ---------- */
+/* 1.5.1: X on a friend switches to Messages at once; until the chat is made this is shown */
+static void friend_wait_view(const UiState *s, const UiLocal *l) {
+    char line[160];
+    TF(line, sizeof(line), T_DM_PREPARING, s->fm_name);
+    int d = (int)(l->now / 300 % 3);
+    for (int i = 0; i < 3; i++)
+        disc(784 + i * 18, 236, 6, i == d ? C_ACCENT : C_LINE);
+    center(802, 270, 24, C_TEXT, line, 1);
+    wrapped(552, 314, 17, C_MUTED, T(T_DM_PREPARING_HINT), 500, 3, 8);
+    wrapped(552, 380, 15, C_DIM, T(T_DM_PEER_WAIT), 500, 4, 6);
+}
 static void content(const UiState *s, const UiLocal *l) {
     UiRow rows[96];
     int n = ui_rows(s, l->tab, rows, 96);
     const UiRow *r = n ? &rows[l->side < n ? l->side : n - 1] : NULL;
+    if (l->tab == TAB_MESSAGES && s->fm_wait && s->selected < 0) {
+        friend_wait_view(s, l);
+        return;
+    }
     if (!r) {
         if (l->tab == TAB_MESSAGES)
             action_view(s, 3);
@@ -2012,9 +2120,15 @@ static void hints_main(const UiState *s, const UiLocal *l) {
         hint(x, y, K_CIRCLE, NULL, T(T_H_BACK));
         return;
     }
-    x = hint(x, y, unified_ui ? -1 : -3, unified_ui ? "L1/R1" : NULL, T(T_H_TABS));
-    x = hint(x, y, -2, NULL, T(T_H_SELECT));
-    if (r && (r->kind == ROW_DM || r->kind == ROW_CHANNEL)) {
+    int in_chat = r && (r->kind == ROW_DM || r->kind == ROW_CHANNEL) &&
+                  !(l->tab == TAB_MESSAGES && s->fm_wait && s->selected < 0); /* 1.5.1: chat not made yet */
+    /* 1.5.1: a chat has many actions; the bar must stay on the screen, so the two general
+     * hints (switch area, move) give way there while a voice call adds its own */
+    if (!(in_chat && s->call_state != CALL_OFF))
+        x = hint(x, y, unified_ui ? -1 : -3, unified_ui ? "L1/R1" : NULL, T(T_H_TABS));
+    if (!in_chat)
+        x = hint(x, y, -2, NULL, T(T_H_SELECT));
+    if (in_chat) {
         const UiGroup *g = group_of(s, r->a, r->b);
         const UiChannel *h = channel_of(g, r->kind == ROW_DM ? s->channel : r->c);
         if (h && h->type == CH_VOICE)
@@ -2046,7 +2160,9 @@ static void hints_main(const UiState *s, const UiLocal *l) {
         x = hint(x, y, K_CROSS, NULL, T(T_H_GO_THERE));
     else if (r && (r->kind == ROW_ACTION || r->kind == ROW_SETTING) && !(r->kind == ROW_ACTION && r->a == 0))
         x = hint(x, y, K_CROSS, NULL, T(T_H_OK));
-    hint(x, y, K_CIRCLE, NULL, T(T_H_MENU));
+    x = hint(x, y, K_CIRCLE, NULL, T(T_H_MENU));
+    if (x < 1080) /* 1.5.1: how to leave ORBIT (OPTIONS on the PS4), when the bar has room */
+        hint(x, y, -1, "START", T(T_H_QUIT));
 }
 static void empty_welcome(void) {
     orbit_mark(790, 196, 44);
@@ -2334,6 +2450,34 @@ static void list_page(const UiLocal *l) {
     int x = hint(56, 678, -2, NULL, T(T_H_SELECT));
     x = hint(x, 678, K_CROSS, NULL, T(T_H_OK));
     hint(x, 678, K_CIRCLE, NULL, T(T_H_BACK));
+}
+/* 1.5.1: "What's new", shown once after each update (main_ps3.c news_check). The points are the
+ * T_NEW_* texts of the installed version, in every language. */
+static void news_page(void) {
+    static const int head[5] = {T_NEW_1H, T_NEW_2H, T_NEW_3H, T_NEW_4H, T_NEW_5H};
+    static const int body[5] = {T_NEW_1T, T_NEW_2T, T_NEW_3T, T_NEW_4T, T_NEW_5T};
+    static const uint32_t tint[5] = {0x39d98a, 0x4f8cff, 0xa66bff, 0xf4b445, 0x5ec8ff};
+    char title[96];
+    TF(title, sizeof(title), T_NEW_TITLE, ORBIT_VERSION);
+    modal(180, 40, 920, 610);
+    bold(226, 74, 30, C_TEXT, title, 820);
+    text(228, 118, 16, C_MUTED, T(T_NEW_SUB), 820);
+    box(226, 150, 828, 1, C_LINE);
+    for (int i = 0; i < 5; i++) {
+        int y = 170 + i * 92;
+        rrect(226, y + 2, 40, 40, 20, blend(C_SURF, tint[i], 60));
+        if (i == 0)
+            lock_icon(240, y + 13, tint[i], 0);
+        else {
+            char n[4];
+            snprintf(n, sizeof(n), "%d", i + 1);
+            center(246, y + 11, 17, tint[i], n, 1);
+        }
+        bold(284, y, 19, C_TEXT, T(head[i]), 760);
+        wrapped(284, y + 30, 16, 0xc8ced6, T(body[i]), 760, 2, 6);
+    }
+    footer_bar();
+    hint(56, 678, K_CROSS, NULL, T(T_NEW_OK));
 }
 static void leave_page(const UiState *s) {
     const UiGroup *g = s->group_count && s->selected >= 0 ? &s->groups[s->selected] : NULL;
@@ -2741,6 +2885,8 @@ void ui_render(uint32_t *pixels, int width, int height, const UiState *s, const 
         list_page(l);
     else if (l->page == PAGE_LEAVE)
         leave_page(s);
+    else if (l->page == PAGE_NEWS)
+        news_page();
     else if (l->page == PAGE_NETWORK)
         network_page(s);
     toast(s, l);

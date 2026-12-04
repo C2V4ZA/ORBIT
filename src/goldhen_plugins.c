@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #define INI_MAX 65536
 
@@ -34,22 +35,27 @@ static int next_line(const char *in, size_t n, size_t at, Line *l) {
     return 1;
 }
 static int is_header(const Line *l) { return l->tlen && l->trim[0] == '['; }
-static int is_default(const Line *l) {
-    static const char d[] = "[default]";
-    if (l->tlen != sizeof(d) - 1)
+static int is_section(const Line *l, const char *d) {
+    if (l->tlen != strlen(d))
         return 0;
     for (size_t i = 0; i < l->tlen; i++) {
         char c = l->trim[i];
+        char e = d[i];
         if (c >= 'A' && c <= 'Z')
             c = (char)(c - 'A' + 'a');
-        if (c != d[i])
+        if (e >= 'A' && e <= 'Z')
+            e = (char)(e - 'A' + 'a');
+        if (c != e)
             return 0;
     }
     return 1;
 }
-static int is(const Line *l, const char *text) {
-    size_t k = strlen(text);
-    return l->tlen == k && !memcmp(l->trim, text, k);
+/* "key", "key = 1", "key=true" ... (GoldHEN allows a value after the path) */
+static int is(const Line *l, const char *key) {
+    size_t k = strlen(key);
+    if (l->tlen < k || memcmp(l->trim, key, k))
+        return 0;
+    return l->tlen == k || l->trim[k] == ' ' || l->trim[k] == '\t' || l->trim[k] == '=';
 }
 typedef struct {
     char *p;
@@ -68,29 +74,36 @@ static void put(Out *o, const char *s, size_t k) {
 static void puts_(Out *o, const char *s) { put(o, s, strlen(s)); }
 static int done(Out *o) { return o->bad ? -1 : (int)o->used; }
 
-int goldhen_ini_listed(const char *in, size_t n, const char *line) {
+int goldhen_ini_listed_in(const char *in, size_t n, const char *section, const char *key) {
     Line l;
-    int in_default = 0;
+    int inside = 0;
     for (size_t at = 0; next_line(in, n, at, &l); at = l.next) {
         if (is_header(&l))
-            in_default = is_default(&l);
-        else if (in_default && is(&l, line))
+            inside = is_section(&l, section);
+        else if (inside && is(&l, key))
             return 1;
     }
     return 0;
 }
+int goldhen_ini_listed(const char *in, size_t n, const char *line) {
+    return goldhen_ini_listed_in(in, n, "[default]", line);
+}
 
 int goldhen_ini_add(const char *in, size_t n, const char *line, char *out, size_t cap) {
+    return goldhen_ini_add_in(in, n, "[default]", line, line, out, cap);
+}
+int goldhen_ini_add_in(const char *in, size_t n, const char *section, const char *key, const char *line,
+                       char *out, size_t cap) {
     Out o = {out, cap, 0, 0};
     if (cap)
         out[0] = 0;
-    if (goldhen_ini_listed(in, n, line)) {
+    if (goldhen_ini_listed_in(in, n, section, key)) {
         put(&o, in, n);
         return done(&o);
     }
     Line l;
     for (size_t at = 0; next_line(in, n, at, &l); at = l.next)
-        if (is_default(&l)) {
+        if (is_section(&l, section)) {
             /* everything up to and including the first [default] header, then our line */
             int crlf = l.len && l.start[l.len - 1] == '\r';
             put(&o, in, (size_t)(l.start - in) + l.len - (size_t)crlf); /* header without its line end */
@@ -104,13 +117,17 @@ int goldhen_ini_add(const char *in, size_t n, const char *line, char *out, size_
     put(&o, in, n);
     if (n && in[n - 1] != '\n')
         puts_(&o, "\n");
-    puts_(&o, "[default]\n");
+    puts_(&o, section);
+    puts_(&o, "\n");
     puts_(&o, line);
     puts_(&o, "\n");
     return done(&o);
 }
 
 int goldhen_ini_remove(const char *in, size_t n, const char *line, char *out, size_t cap) {
+    return goldhen_ini_remove_key(in, n, line, out, cap);
+}
+int goldhen_ini_remove_key(const char *in, size_t n, const char *line, char *out, size_t cap) {
     Out o = {out, cap, 0, 0};
     if (cap)
         out[0] = 0;
@@ -248,4 +265,91 @@ int goldhen_plugin_remove(const char *root) {
             changed = 1;
     }
     return failed ? -1 : changed ? 0 : 1;
+}
+
+/* ---------- 1.5.1: the background payload ---------- */
+int goldhen_payload_installed(const char *root) {
+    char ini[600], elf[600];
+    path(ini, sizeof(ini), root, GOLDHEN_PAYLOADS_INI);
+    path(elf, sizeof(elf), root, GOLDHEN_PAYLOAD);
+    if (!exists(elf))
+        return 0;
+    char *text = malloc(INI_MAX);
+    int n = text ? read_all(ini, text, INI_MAX) : -1;
+    int yes = n >= 0 && goldhen_ini_listed_in(text, (size_t)n, "[AutoRun]", GOLDHEN_PAYLOAD);
+    free(text);
+    return yes;
+}
+
+int goldhen_payload_install(const char *root, const char *elf_source) {
+    char dir[600], ini[600], elf[600], backup[620];
+    path(dir, sizeof(dir), root, GOLDHEN_DIR);
+    path(ini, sizeof(ini), root, GOLDHEN_PAYLOADS_INI);
+    path(elf, sizeof(elf), root, GOLDHEN_PAYLOAD);
+    if (!exists(dir)) /* no GoldHEN on this console: write nothing */
+        return -1;
+    path(dir, sizeof(dir), root, GOLDHEN_PAYLOAD_DIR);
+    mkdir(dir, 0777);
+    if (copy_file(elf_source, elf))
+        return -1;
+    char *text = malloc(INI_MAX), *next = malloc(INI_MAX + 512);
+    int rc = -1;
+    if (!text || !next)
+        goto out;
+    int n = read_all(ini, text, INI_MAX);
+    if (n == -2) /* larger than we can rewrite safely: leave it alone */
+        goto out;
+    if (n < 0)
+        n = 0; /* no payloads.ini yet */
+    else {
+        snprintf(backup, sizeof(backup), "%s.orbit-backup", ini);
+        if (!exists(backup) && write_all(backup, text, (size_t)n))
+            goto out;
+    }
+    int k = goldhen_ini_add_in(text, (size_t)n, "[AutoRun]", GOLDHEN_PAYLOAD, GOLDHEN_AUTORUN_LINE, next,
+                               INI_MAX + 512);
+    if (k >= 0 && (k == n || !write_all(ini, next, (size_t)k)))
+        rc = 0;
+out:
+    free(text);
+    free(next);
+    return rc;
+}
+
+int goldhen_payload_remove(const char *root) {
+    char ini[600], elf[600];
+    path(ini, sizeof(ini), root, GOLDHEN_PAYLOADS_INI);
+    path(elf, sizeof(elf), root, GOLDHEN_PAYLOAD);
+    int changed = 0, failed = 0;
+    char *text = malloc(INI_MAX), *next = malloc(INI_MAX);
+    int n = text && next ? read_all(ini, text, INI_MAX) : -1;
+    if (n >= 0) {
+        int k = goldhen_ini_remove_key(text, (size_t)n, GOLDHEN_PAYLOAD, next, INI_MAX);
+        if (k >= 0 && k != n) {
+            if (write_all(ini, next, (size_t)k))
+                failed = 1;
+            else
+                changed = 1;
+        }
+    }
+    free(text);
+    free(next);
+    if (exists(elf)) {
+        if (remove(elf))
+            failed = 1;
+        else
+            changed = 1;
+    }
+    return failed ? -1 : changed ? 0 : 1;
+}
+
+int notify_payload_running(void) {
+    FILE *f = fopen(PAYLOAD_ACTIVE, "rb");
+    if (!f)
+        return 0;
+    unsigned long t = 0;
+    int ok = fscanf(f, "%lu", &t) == 1;
+    fclose(f);
+    unsigned long now = (unsigned long)time(NULL);
+    return ok && (now >= t ? now - t < 30 : t - now < 30);
 }

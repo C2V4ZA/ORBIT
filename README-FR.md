@@ -14,7 +14,7 @@
 
 [English](README.md) · [Deutsch](README-DE.md) · **Français** · [Español](README-ES.md)
 
-[**⬇ Télécharger ORBIT 1.5.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Fonctions](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Historique](CHANGELOG.md)
+[**⬇ Télécharger ORBIT 1.5.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.1) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Fonctions](docs/FEATURES.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Historique](CHANGELOG.md)
 
 </div>
 
@@ -36,6 +36,15 @@ ORBIT est une application homebrew indépendante qui apporte une communication m
 <img src="docs/screenshots/languages/home-fr.png" alt="ORBIT 1.3.0 en français : accueil avec Spotlight, amis en ligne, messages et tes serveurs" width="88%">
 <br><sub>Accueil d'ORBIT 1.3.0 – rendu par le vrai code d'interface de l'application avec des données d'exemple.</sub>
 </div>
+
+## Nouveautés de la 1.5.1 : discussions entre amis chiffrées, Internet PS4, relais
+
+- **Discussions entre amis chiffrées de bout en bout** – seuls toi et ton ami pouvez lire le texte.
+- **✕ sur un ami** passe à *Messages* et ouvre votre discussion.
+- **« écrit … »**, **Nouveautés** après chaque mise à jour, corrections du **relais** (bascule automatique vers le relais officiel, port 31400 puis 443).
+- **PS4 :** Internet fonctionne, OPTIONS quitte proprement, notifications, liste des jeux installés.
+
+Testé sur une vraie PS3 et PS4. Problème connu : les notifications PS4 ont encore un bug. Tout : [CHANGELOG.md](CHANGELOG.md).
 
 ## Nouveautés de la 1.5.0 : serveurs 24/7 pour tous
 
@@ -138,7 +147,7 @@ Depuis la 1.5, tout le monde peut créer un **serveur 24/7** dans ORBIT (Créer 
 
 ## Télécharger & installer
 
-1. Télécharge **[Orbit-PS3-1.5.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0)** (ID de titre `ORB000001`).
+1. Télécharge **[Orbit-PS3-1.5.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.1)** (ID de titre `ORB000001`).
 2. Copie-le sur une clé USB en FAT32 et installe-le avec le **Package Manager** sur une PS3 sous **CFW ou HEN**.
 3. Lance **Orbit Chat** depuis la colonne Jeu.
 

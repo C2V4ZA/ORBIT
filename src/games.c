@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "games.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -94,7 +95,31 @@ int sfo_read(const char *path, char *title, size_t title_cap, char *id, size_t i
     fclose(f);
     return rc;
 }
+static int id_shape(const char *id) {
+    if (!id || strlen(id) != 9)
+        return 0;
+    for (int i = 0; i < 4; i++)
+        if (id[i] < 'A' || id[i] > 'Z')
+            return 0;
+    for (int i = 4; i < 9; i++)
+        if (id[i] < '0' || id[i] > '9')
+            return 0;
+    return 1;
+}
+/* PS4: CUSA (all regions) and the Asian / Japanese P-prefixes (PCAS, PCJS, PCKS, PCHS, PLAS, PLJS,
+ * PLJM, PLKS, PLHS ...). Homebrew packages use other prefixes (LAPY, ITEM, ORBT ...). */
+int games_is_ps4_id(const char *id) {
+    if (!id_shape(id))
+        return 0;
+    if (!strncmp(id, "CUSA", 4))
+        return 1;
+    return id[0] == 'P' && (id[1] == 'C' || id[1] == 'L') && strchr("AEHJKU", id[2]) &&
+           (id[3] == 'S' || id[3] == 'M');
+}
 int games_is_game_id(const char *id) {
+    return games_is_ps3_id(id) || games_is_ps4_id(id);
+}
+int games_is_ps3_id(const char *id) {
     if (!id || strlen(id) != 9)
         return 0;
     for (int i = 0; i < 4; i++)
@@ -116,9 +141,9 @@ int games_is_game_id(const char *id) {
     return 1;
 }
 char games_region(const char *id) {
-    if (!id || strlen(id) < 4)
+    if (!id || strlen(id) < 4 || !strncmp(id, "CUSA", 4))
         return 0;
-    char r = id[0] == 'N' ? id[2] : id[2];
+    char r = id[2];
     switch (r) {
     case 'E': return 'E';
     case 'U': return 'U';
@@ -130,7 +155,9 @@ char games_region(const char *id) {
     }
 }
 static int keep_category(const char *cat) {
-    return !strcmp(cat, "HG") || !strcmp(cat, "DG") || !strcmp(cat, "GD");
+    /* PS3: HG (HDD game), DG (disc game data), GD (patch); PS4: gd (game / app). PS4 patches (gp),
+     * add-ons (ac) and save data are not games. */
+    return !strcmp(cat, "HG") || !strcmp(cat, "DG") || !strcmp(cat, "GD") || !strcmp(cat, "gd");
 }
 static int add_game(OrbitGame *out, int n, int cap, const OrbitGame *g) {
     for (int i = 0; i < n; i++)
@@ -148,10 +175,25 @@ static int add_game(OrbitGame *out, int n, int cap, const OrbitGame *g) {
     out[n] = *g;
     return n + 1;
 }
-static int game_from(const char *dir, int source, OrbitGame *g) {
+/* first of the names that exists in dir (PS3 writes upper case, the PS4 appmeta lower case) */
+static int pick(const char *dir, const char *const names[], int n, char *out, size_t cap) {
+    struct stat st;
+    for (int i = 0; i < n; i++) {
+        snprintf(out, cap, "%s/%s", dir, names[i]);
+        if (!stat(out, &st) && S_ISREG(st.st_mode))
+            return 0;
+    }
+    snprintf(out, cap, "%s/%s", dir, names[0]);
+    return -1;
+}
+static int game_from(const char *dir, int source, OrbitGame *g, int *sfo) {
+    static const char *const sfo_names[] = {"PARAM.SFO", "param.sfo"}, *const icon_names[] = {"ICON0.PNG", "icon0.png"};
     char path[256];
     memset(g, 0, sizeof(*g));
-    snprintf(path, sizeof(path), "%s/PARAM.SFO", dir);
+    if (pick(dir, sfo_names, 2, path, sizeof(path)))
+        return -1;
+    if (sfo)
+        (*sfo)++;
     if (sfo_read(path, g->title, sizeof(g->title), g->id, sizeof(g->id), g->cat, sizeof(g->cat)))
         return -1;
     if (!games_is_game_id(g->id) || (source == GAME_SRC_HDD && !keep_category(g->cat)))
@@ -159,7 +201,7 @@ static int game_from(const char *dir, int source, OrbitGame *g) {
     struct stat st;
     if (!stat(path, &st))
         g->mtime = (uint32_t)st.st_mtime;
-    snprintf(g->icon, sizeof(g->icon), "%s/ICON0.PNG", dir);
+    (void)pick(dir, icon_names, 2, g->icon, sizeof(g->icon));
     g->source = source;
     return 0;
 }
@@ -172,32 +214,52 @@ static int cmp_game(const void *a, const void *b) {
         return tx < ty ? 1 : -1;
     return strcmp(x->title, y->title);
 }
-int games_scan(const char *root, const char *disc, OrbitGame *out, int cap) {
+int games_scan_roots(const char *const *roots, int nroots, const char *disc, OrbitGame *out, int cap,
+                     GameScanInfo *info) {
     int n = 0;
     OrbitGame g;
+    GameScanInfo tmp;
+    if (!info)
+        info = &tmp;
+    memset(info, 0, sizeof(*info));
     if (!out || cap <= 0)
         return 0;
     if (disc && disc[0]) {
         char d[200];
         snprintf(d, sizeof(d), "%s/PS3_GAME", disc);
-        if (!game_from(d, GAME_SRC_DISC, &g))
+        if (!game_from(d, GAME_SRC_DISC, &g, &info->sfo))
             n = add_game(out, n, cap, &g);
     }
-    DIR *dir = root ? opendir(root) : NULL;
-    if (dir) {
+    for (int r = 0; roots && r < nroots; r++) {
+        const char *root = roots[r];
+        if (!root || !root[0] || strlen(root) > 120)
+            continue;
+        DIR *dir = opendir(root);
+        if (!dir) {
+            if (!info->root_errno)
+                info->root_errno = errno ? errno : -1;
+            continue;
+        }
+        info->roots_opened++;
         struct dirent *e;
         int seen = 0;
         while ((e = readdir(dir)) && seen < 2048) {
             seen++;
             if (e->d_name[0] == '.' || strlen(e->d_name) > 64)
                 continue;
+            info->dirs++;
             char d[256];
             snprintf(d, sizeof(d), "%s/%s", root, e->d_name);
-            if (!game_from(d, GAME_SRC_HDD, &g))
+            if (!game_from(d, GAME_SRC_HDD, &g, &info->sfo))
                 n = add_game(out, n, cap, &g);
         }
         closedir(dir);
     }
     qsort(out, (size_t)n, sizeof(*out), cmp_game);
+    info->kept = n;
     return n;
+}
+int games_scan(const char *root, const char *disc, OrbitGame *out, int cap) {
+    const char *roots[1] = {root};
+    return games_scan_roots(roots, root ? 1 : 0, disc, out, cap, NULL);
 }

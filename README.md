@@ -15,7 +15,7 @@
 
 **English** · [Deutsch](README-DE.md) · [Français](README-FR.md) · [Español](README-ES.md)
 
-[**⬇ Download ORBIT 1.5.0**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
+[**⬇ Download ORBIT 1.5.1**](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.1) &nbsp;·&nbsp; [Installation](docs/INSTALLATION.md) &nbsp;·&nbsp; [Features](docs/FEATURES.md) &nbsp;·&nbsp; [Controls](docs/CONTROLS.md) &nbsp;·&nbsp; [FAQ](docs/FAQ.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -37,6 +37,16 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 <img src="docs/screenshots/home.png" alt="ORBIT 1.3.0 Home: Spotlight with the game in the drive, friends online, messages and your servers" width="88%">
 <br><sub>ORBIT 1.3.0 Home – rendered by the app's own interface code with sample data.</sub>
 </div>
+
+## New in 1.5.1: encrypted friend chats, PS4 internet and relay fixes
+
+- **End-to-end encrypted friend chats** – only you and your friend can read the text.
+- **✕ on a friend** switches to *Messages* and opens your chat (it lives on the ORBIT Cloud, also when a console is off).
+- **"… is typing"**, **What's new** after every update, and a **crash trail** after an unexpected exit.
+- **Relay fixes:** automatic switch to the official relay (port 31400, then 443).
+- **PS4:** internet works, OPTIONS quits cleanly, home-screen and background notifications, installed games list.
+
+Tested on a real PS3 and PS4. Known issue: PS4 notifications still have a bug. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 ## New in 1.5.0: 24/7 servers for everyone
 
@@ -80,7 +90,7 @@ ORBIT is an independent homebrew app that brings modern communication to the Pla
 > **1.3.0 is a preview and has not been tested on a real PS3 or PS4 yet** (only on the desktop: 107 automated tests, sanitizers, fuzzing). It includes everything from 1.2.1, which was not released separately. Please report problems in [Issues](https://github.com/C2V4ZA/ORBIT/issues).
 
 ### PS4: install and background messages
-1. Install **ORBIT-PS4-1.5.0-TEST.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
+1. Install **ORBIT-PS4-1.5.1.pkg** with GoldHEN's package installer (or Debug Settings › Package Installer).
 2. Background messages while you play (optional, experimental): needs **GoldHEN 2.3+** with *Load plugins* switched on. In ORBIT: **Settings › Notifications › Install background plugin**. ORBIT copies `orbit_notify.prx` to `/data/GoldHEN/plugins/` and adds one line under `[default]` in `/data/GoldHEN/plugins.ini` (a backup `plugins.ini.orbit-backup` is kept). *Remove background plugin* deletes exactly that line again. Active from the next game you start; every step is logged to `/data/orbit/plugin-log.txt`.
 
 ## New in 1.2.1
@@ -162,7 +172,7 @@ Since 1.5 anyone can create a **24/7 server** in ORBIT (Create server › 24/7 s
 
 ## Download & install
 
-1. Download **[Orbit-PS3-1.5.0.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.0)** (title ID `ORB000001`).
+1. Download **[Orbit-PS3-1.5.1.pkg](https://github.com/C2V4ZA/ORBIT/releases/tag/v1.5.1)** (title ID `ORB000001`).
 2. Copy it to a FAT32 USB stick and install it with the **Package Manager** on a PS3 running **CFW or HEN**.
 3. Start **Orbit Chat** from the Game column.
 

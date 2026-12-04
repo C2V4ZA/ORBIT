@@ -281,8 +281,21 @@ def make_handler(m):
                 q = json.loads(self.rfile.read(n).decode("utf-8"))
                 name, lang, full = str(q.get("name", "")), str(q.get("lang", "en")), bool(q.get("full", True))
             except (ValueError, UnicodeDecodeError, AttributeError):
+                # 1.5.1: logged (never the address) - a console with a broken request is visible now
+                log.warning("create refused: unreadable request (Content-Length %r)",
+                            self.headers.get("Content-Length", "")[:12])
                 return self.reply(400, {"ok": False, "error": "name"})
-            self.reply(200, m.create(name, lang, full, self.client_address[0]))
+            try:
+                r = m.create(name, lang, full, self.client_address[0])
+            except Exception:  # noqa: BLE001 - one bad request must not take the manager down
+                log.exception("create failed")
+                r = {"ok": False, "error": "failed"}
+            if not r.get("ok"):
+                log.warning("create refused: %s", r.get("error"))
+            try:
+                self.reply(200, r)
+            except OSError:
+                log.warning("create: the console closed the connection before the reply")
     return H
 
 

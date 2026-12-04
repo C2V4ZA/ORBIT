@@ -168,8 +168,8 @@ int covers_url_region(const CoverConfig *cfg, const char *id, const char *region
     out[0] = 0;
     if (!cfg->enabled || !cfg->url[0])
         return COVER_E_OFF;
-    if (!id || !games_is_game_id(id))
-        return COVER_E_ID;
+    if (!id || !games_is_ps3_id(id))
+        return COVER_E_ID; /* the source has PS3 covers; PS4 games use their own icon0.png */
     if (!covers_template_valid(cfg->url))
         return COVER_E_URL;
     if (region && (strlen(region) != 2 || region[0] < 'A' || region[0] > 'Z' || region[1] < 'A' || region[1] > 'Z'))

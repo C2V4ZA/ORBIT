@@ -131,6 +131,50 @@ int main(void) {
     CHECK(goldhen_plugin_install(root, "/nonexistent/orbit_notify.prx") == -1 && !goldhen_plugin_installed(root));
     t = get_file(p);
     CHECK(t && !strcmp(t, "[default]\n"));
+    int file_failures = failures;
+    /* ---------- 1.5.1: payload + [AutoRun] in payloads.ini ---------- */
+    const char *pl_ini = "[AutoRun]\r\n/data/payloads/other.bin = 1\r\n[LaunchPad]\r\n/data/payloads/x.bin\r\n";
+    {
+        char o2[4096], o3[4096];
+        int k = goldhen_ini_add_in(pl_ini, strlen(pl_ini), "[AutoRun]", GOLDHEN_PAYLOAD, GOLDHEN_AUTORUN_LINE, o2,
+                                   sizeof(o2));
+        CHECK(k > 0 && !strcmp(o2, "[AutoRun]\r\n" GOLDHEN_AUTORUN_LINE "\r\n/data/payloads/other.bin = 1\r\n"
+                                   "[LaunchPad]\r\n/data/payloads/x.bin\r\n"));
+        CHECK(goldhen_ini_listed_in(o2, (size_t)k, "[autorun]", GOLDHEN_PAYLOAD));
+        CHECK(!goldhen_ini_listed_in(o2, (size_t)k, "[LaunchPad]", GOLDHEN_PAYLOAD));
+        /* a value after the key counts as the same entry: no duplicate */
+        int k2 = goldhen_ini_add_in(o2, (size_t)k, "[AutoRun]", GOLDHEN_PAYLOAD, GOLDHEN_AUTORUN_LINE, o3, sizeof(o3));
+        CHECK(k2 == k && !strcmp(o3, o2));
+        k2 = goldhen_ini_remove_key(o2, (size_t)k, GOLDHEN_PAYLOAD, o3, sizeof(o3));
+        CHECK(k2 >= 0 && !strcmp(o3, pl_ini));
+        /* no [AutoRun] yet: created at the end */
+        k = goldhen_ini_add_in("[LaunchPad]\n", 12, "[AutoRun]", GOLDHEN_PAYLOAD, GOLDHEN_AUTORUN_LINE, o2, sizeof(o2));
+        CHECK(k > 0 && !strcmp(o2, "[LaunchPad]\n[AutoRun]\n" GOLDHEN_AUTORUN_LINE "\n"));
+    }
+    snprintf(src, sizeof(src), "%s/orbit_notify.elf", root);
+    put_file(src, "ELF-BYTES");
+    snprintf(p, sizeof(p), "%s%s", root, GOLDHEN_PAYLOADS_INI);
+    put_file(p, pl_ini);
+    CHECK(goldhen_payload_install(root, src) == 0 && goldhen_payload_installed(root));
+    t = get_file(p);
+    CHECK(t && strstr(t, GOLDHEN_AUTORUN_LINE) && strstr(t, "/data/payloads/other.bin = 1"));
+    snprintf(p, sizeof(p), "%s%s", root, GOLDHEN_PAYLOAD);
+    t = get_file(p);
+    CHECK(t && !strcmp(t, "ELF-BYTES"));
+    CHECK(goldhen_payload_install(root, src) == 0); /* again: no second line */
+    snprintf(p, sizeof(p), "%s%s", root, GOLDHEN_PAYLOADS_INI);
+    t = get_file(p);
+    CHECK(t && strstr(t, GOLDHEN_PAYLOAD) && !strstr(strstr(t, GOLDHEN_PAYLOAD) + 1, GOLDHEN_PAYLOAD));
+    CHECK(goldhen_payload_remove(root) == 0 && !goldhen_payload_installed(root));
+    t = get_file(p);
+    CHECK(t && !strcmp(t, pl_ini));
+    snprintf(p, sizeof(p), "%s%s.orbit-backup", root, GOLDHEN_PAYLOADS_INI);
+    t = get_file(p);
+    CHECK(t && !strcmp(t, pl_ini));
+    CHECK(goldhen_payload_remove(root) == 1);
+    if (failures == file_failures)
+    printf("PASS: GoldHEN payload: ELF copied to /data/payloads, one [AutoRun] line (CRLF kept, other entries "
+           "untouched, key = value counted once), remove restores payloads.ini exactly\n");
     char cmd[700];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
     CHECK(system(cmd) == 0);

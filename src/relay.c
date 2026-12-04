@@ -16,6 +16,19 @@
 #include <poll.h>
 #include <sys/socket.h>
 #endif
+#ifdef ORBIT_PS4
+void ps4_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static int relaylog_lines;
+#define RELAYLOG(...) \
+    do { \
+        if (relaylog_lines < 100) { \
+            relaylog_lines++; \
+            ps4_log(__VA_ARGS__); \
+        } \
+    } while (0)
+#else
+#define RELAYLOG(...) ((void)0)
+#endif
 #define SPLICES 24
 typedef struct {
     pthread_t thread;
@@ -78,7 +91,49 @@ static int relay_endpoint(const char *relay, char host[ORBIT_HOST], int *port) {
         *port = ORBIT_RELAY_PORT;
     return 0;
 }
+/* 1.5.1: when the configured relay does not work, consoles fall back to the official ORBIT relay
+ * on its two ports (31400, and 443 for networks that only let web ports out). Console builds
+ * only: PC tests never reach out to the internet. */
+#if defined(__PPU__) || defined(ORBIT_PS4)
+static const char *const official_relays[] = {ORBIT_CLOUD_RELAY, ORBIT_CLOUD_RELAY_443};
+#define OFFICIAL_RELAYS 2
+#else
+static const char *const official_relays[] = {""};
+#define OFFICIAL_RELAYS 0
+#endif
+static int same_relay(const char *a, const char *b) {
+    char ha[ORBIT_HOST], hb[ORBIT_HOST];
+    int pa, pb;
+    return !relay_endpoint(a, ha, &pa) && !relay_endpoint(b, hb, &pb) && pa == pb && !strcmp(ha, hb);
+}
+static int relay_dial_one(const char *relay, const char tag[17], char *reason, size_t cap, int *offline);
+static int is_official(const char *relay) {
+    for (int i = 0; i < OFFICIAL_RELAYS; i++)
+        if (relay && same_relay(relay, official_relays[i]))
+            return 1;
+    return 0;
+}
 int orbit_relay_dial(const char *relay, const char tag[17], char *reason, size_t cap) {
+    int offline = 0;
+    int fd = relay_dial_one(relay, tag, reason, cap, &offline);
+    /* Both official ports are the same server: once it answered "host offline", asking it again
+     * on the other port only costs a connection every few seconds (real PS4 log, Test 8). A
+     * custom relay saying "offline" still falls back: the host may have moved to the official one. */
+    int official_answered = offline && is_official(relay);
+    for (int i = 0; fd < 0 && !official_answered && i < OFFICIAL_RELAYS; i++)
+        if (!relay || !relay[0] || !same_relay(relay, official_relays[i])) {
+            char why[200] = "";
+            offline = 0;
+            fd = relay_dial_one(official_relays[i], tag, why, sizeof(why), &offline);
+            RELAYLOG("relay: join via official relay %d: %s", i, fd >= 0 ? "ok" : why);
+            if (fd < 0 && offline) {
+                snprintf(reason, cap, "%s", why); /* the more useful reason: the host is not there */
+                official_answered = 1;
+            }
+        }
+    return fd;
+}
+static int relay_dial_one(const char *relay, const char tag[17], char *reason, size_t cap, int *offline) {
     char host[ORBIT_HOST], line[64];
     int port;
     if (relay_endpoint(relay, host, &port)) {
@@ -94,9 +149,8 @@ int orbit_relay_dial(const char *relay, const char tag[17], char *reason, size_t
     int n = snprintf(q, sizeof(q), "ORBIT-RELAY 1 JOIN %s\n", tag);
     if (send_all(fd, q, (size_t)n) || read_line(fd, line, sizeof(line), 12000) < 0 ||
         strcmp(line, "OK")) {
-        snprintf(reason, cap, "%s",
-                 !strcmp(line, "OFFLINE") ? T(T_RELAY_HOST_OFFLINE)
-                                          : T(T_RELAY_BAD));
+        *offline = !strcmp(line, "OFFLINE");
+        snprintf(reason, cap, "%s", *offline ? T(T_RELAY_HOST_OFFLINE) : T(T_RELAY_BAD));
         orbit_socket_close(fd);
         return -1;
     }
@@ -250,21 +304,34 @@ static void *host_main(void *arg) {
     char host[ORBIT_HOST];
     int port;
     relay_endpoint(h->relay_host, host, &port);
+    int fails = 0; /* 1.5.1: after 2 failures in a row: the official relay (31400, then 443) */
     while (!stopped(h)) {
         char reason[200] = "", use_host[ORBIT_HOST], lan[16];
         int use_port = port;
         snprintf(use_host, sizeof(use_host), "%s", host);
+#if OFFICIAL_RELAYS
+        if (fails >= 2) {
+            const char *alt = official_relays[(fails - 2) % OFFICIAL_RELAYS];
+            if (!relay_endpoint(alt, use_host, &use_port))
+                RELAYLOG("relay: configured one failed %d times, trying the official one (port %d)", fails,
+                         use_port);
+        }
+#endif
         if (!orbit_relay_discover(ORBIT_RELAY_PORT, lan, 600)) {
             snprintf(use_host, sizeof(use_host), "%s", lan);
             use_port = ORBIT_RELAY_PORT;
-        }
+            RELAYLOG("relay: an ORBIT relay in the home network answered, using it");
+        } else
+            RELAYLOG("relay: none in the home network, using the configured one (port %d)", port);
         pthread_mutex_lock(&h->lock);
         snprintf(h->active_host, sizeof(h->active_host), "%s", use_host);
         h->active_port = use_port;
         pthread_mutex_unlock(&h->lock);
         int fd = orbit_tcp_connect(use_host, use_port, reason, sizeof(reason));
         if (fd < 0) {
+            RELAYLOG("relay: connect failed: %s", reason);
             set_state(h, 0, T(T_RELAY_RETRY));
+            fails++;
             pause_ms(h, backoff);
             backoff = backoff * 2 > 10000 ? 10000 : backoff * 2;
             continue;
@@ -273,12 +340,18 @@ static void *host_main(void *arg) {
         int n = snprintf(q, sizeof(q), "ORBIT-RELAY 1 HOST %s %s\n", h->sid, h->secret);
         if (send_all(fd, q, (size_t)n) || read_line(fd, line, sizeof(line), 10000) < 0 ||
             strcmp(line, "OK")) {
+            RELAYLOG("relay: handshake failed, answer \"%.40s\"", line);
             set_state(h, 0, !strncmp(line, "ERR ", 4) ? line + 4 : T(T_RELAY_SILENT));
+            fails++;
             orbit_socket_close(fd);
             pause_ms(h, 30000);
             continue;
         }
         backoff = 2000;
+        if (fails >= 2) /* stay on the relay that works */
+            snprintf(host, sizeof(host), "%s", use_host), port = use_port;
+        fails = 0;
+        RELAYLOG("relay: online");
         set_state(h, 1, "");
         char tags[24 * 17 + 16], sent[sizeof(tags)] = "";
         uint64_t last_rx = orbit_millis(), tag_at = 0;

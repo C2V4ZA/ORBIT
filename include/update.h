@@ -53,6 +53,10 @@ typedef void (*UpdateProgress)(void *ctx, long done, long total);
 int http_get(const char *url, char *buf, size_t cap, size_t *len);
 /* 1.2: POST a JSON body (no redirects); the reply body goes to buf */
 int http_post(const char *url, const char *body, size_t n, char *buf, size_t cap, size_t *len);
+/* 1.5.1: the same for a reply that may take up to wait_ms (a new 24/7 server needs several
+ * seconds); *status gets the HTTP status (0 = no reply), also when the result is an error */
+int http_post_wait(const char *url, const char *body, size_t n, char *buf, size_t cap, size_t *len, int wait_ms,
+                   int *status);
 /* fetch + verify the manifest */
 int update_check(const char *manifest_url, const uint8_t public_key[32], const char *lang,
                  UpdateInfo *out);

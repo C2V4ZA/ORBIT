@@ -17,6 +17,10 @@ import argparse, asyncio, hashlib, ipaddress, json, logging, os, re, secrets, ti
 HEX16 = re.compile(r'^[0-9a-f]{16}$')
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 MAX_HOSTS, MAX_PIPES, MAX_PER_IP = 1000, 4000, 64
+# 1.5.1 hardening: limits per address over time, not only at one moment.
+NEW_CONN_PER_MIN = 120   # new connections a minute (a console with several chats needs ~20)
+NEW_OWNERS_PER_HOUR = 10  # new server ids an address may register (each one is written to disk)
+SAVE_EVERY = 5.0          # owners.json is written at most this often (seconds)
 TRUSTED = set()  # --trust: own cloud hosts on this machine
 log = logging.getLogger('orbit-relay')
 LOG_IP = False  # Privacy Shield: no IP addresses in the log unless --log-ip
@@ -41,6 +45,9 @@ class Relay:
         self.pending = {}     # connection id -> future(reader, writer)
         self.per_ip = {}
         self.pipes = 0
+        self.recent = {}      # ip -> [window start, new connections in it]
+        self.registered = {}  # ip -> [window start, new server ids in it]
+        self.save_pending = False
         try:
             with open(state_file) as f:
                 self.owners = json.load(f)
@@ -55,6 +62,33 @@ class Relay:
             json.dump(self.owners, f)
         os.replace(tmp, self.state_file)
 
+    def save_soon(self):
+        # many registrations in a row cost one write, not one write each (disk/CPU flood)
+        if self.save_pending:
+            return
+        self.save_pending = True
+
+        def later():
+            self.save_pending = False
+            try:
+                self.save()
+            except OSError as e:
+                log.warning('cannot save owners: %s', e)
+        asyncio.get_running_loop().call_later(SAVE_EVERY, later)
+
+    @staticmethod
+    def over(table, ip, limit, window):
+        # counts one event for ip in a fixed time window; True when the limit is passed
+        now = time.monotonic()
+        w = table.get(ip)
+        if not w or now - w[0] >= window:
+            if len(table) > 50000:  # many addresses: forget the old windows
+                for k in [k for k, v in table.items() if now - v[0] >= window]:
+                    del table[k]
+            w = table[ip] = [now, 0]
+        w[1] += 1
+        return w[1] > limit
+
     async def handle(self, reader, writer, tunnel=False):
         ip = 'tunnel' if tunnel else (writer.get_extra_info('peername') or ('?',))[0]
         # Tunnels (bore, playit) deliver every friend from one address: never limit those.
@@ -63,7 +97,8 @@ class Relay:
                                     ipaddress.ip_address(ip).is_loopback or ip in TRUSTED)
         except ValueError:
             local = False
-        if not local and not tunnel and self.per_ip.get(ip, 0) >= MAX_PER_IP:
+        if not local and not tunnel and (self.per_ip.get(ip, 0) >= MAX_PER_IP or
+                                         self.over(self.recent, ip, NEW_CONN_PER_MIN, 60)):
             log.warning('too many connections from %s', shown(ip))
             writer.close()
             return
@@ -74,7 +109,7 @@ class Relay:
             if len(parts) < 4 or parts[0] != 'ORBIT-RELAY' or parts[1] != '1':
                 return
             if parts[2] == 'HOST' and len(parts) == 5:
-                await self.host(parts[3], parts[4], reader, writer, ip)
+                await self.host(parts[3], parts[4], reader, writer, ip, local or tunnel)
             elif parts[2] == 'STATUS' and local:
                 status = {'hosts': {k: {'tags': len(v.tags), 'online_s': int(time.time() - v.since)}
                                     for k, v in self.hosts.items()},
@@ -89,8 +124,8 @@ class Relay:
                 if entry and not entry[0].done():
                     entry[0].set_result((reader, writer))
                     await entry[1]  # keep this handler alive while spliced
-        except (asyncio.TimeoutError, ConnectionError, OSError):
-            pass
+        except (asyncio.TimeoutError, ConnectionError, OSError, ValueError):
+            pass  # ValueError: a line longer than the stream limit (64 KB)
         finally:
             self.per_ip[ip] -= 1
             if not self.per_ip[ip]:
@@ -98,7 +133,7 @@ class Relay:
             if not writer.is_closing():
                 writer.close()
 
-    async def host(self, sid, secret, reader, writer, ip):
+    async def host(self, sid, secret, reader, writer, ip, exempt=False):
         if not HEX16.match(sid) or not HEX64.match(secret):
             return
         digest = hashlib.sha256(bytes.fromhex(secret)).hexdigest()
@@ -109,8 +144,11 @@ class Relay:
         if sid not in self.owners:
             if len(self.owners) > 100000:
                 return
+            if not exempt and self.over(self.registered, ip, NEW_OWNERS_PER_HOUR, 3600):
+                log.warning('too many new server ids from %s', shown(ip))
+                return
             self.owners[sid] = digest
-            self.save()
+            self.save_soon()
         if len(self.hosts) >= MAX_HOSTS and sid not in self.hosts:
             writer.write(b'ERR Vermittler voll.\n')
             await writer.drain()
@@ -293,7 +331,12 @@ class Discovery(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, addr):
-        if data == b'ORBIT-RELAY?':
+        # home network only: never answer the internet (no reflection of forged requests)
+        try:
+            ok = ipaddress.ip_address(addr[0]).is_private
+        except ValueError:
+            ok = False
+        if ok and data == b'ORBIT-RELAY?':
             self.transport.sendto(b'ORBIT-RELAY!', addr)
 
 
@@ -334,8 +377,12 @@ async def main():
     print('ready', flush=True)
     if args.bore:
         asyncio.create_task(bore_tunnel(relay, args.bore, args.bore_port, {}))
-    async with server:
-        await server.serve_forever()
+    try:
+        async with server:
+            await server.serve_forever()
+    finally:
+        if relay.save_pending:
+            relay.save()  # nothing registered in the last seconds is lost on a stop
 
 
 if __name__ == '__main__':

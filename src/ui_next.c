@@ -269,14 +269,28 @@ static int icon_get(const char *path, OrbitImage **img, uint32_t *avg) {
     orbit_copy(icons[free_slot].path, sizeof(icons[free_slot].path), path);
     icons[free_slot].age = ++icon_age;
     OrbitImage raw;
-    /* ICON0.PNG is 320x176; anything larger than 1024 is refused before decoding */
+    /* ICON0.PNG is 320x176 on PS3, icon0.png 512x512 on PS4; anything larger than 1024 is refused
+     * before decoding */
     if (image_load_png(path, &raw, 1024, 1024) != IMG_OK) {
         icons[free_slot].state = -1;
         return -1;
     }
-    if (raw.w > 320 || raw.h > 176) {
+    /* 1.5.1: the PS3 icon (320:176) is kept at most 320x176; any other shape (the square PS4
+     * icon0.png) keeps its own proportions, at most 256x256. Callers fit it with icon_draw. */
+    int other = (int64_t)raw.w * 176 != (int64_t)raw.h * 320;
+    int mw = other ? 256 : 320, mh = other ? 256 : 176;
+    if (raw.w > mw || raw.h > mh) {
+        int fw = mw, fh = mh;
+        if ((int64_t)raw.w * mh > (int64_t)raw.h * mw)
+            fh = (int)((int64_t)raw.h * mw / raw.w);
+        else
+            fw = (int)((int64_t)raw.w * mh / raw.h);
+        if (fw < 1)
+            fw = 1;
+        if (fh < 1)
+            fh = 1;
         OrbitImage small;
-        int rc = image_scale(&raw, &small, 320, 176);
+        int rc = image_scale(&raw, &small, fw, fh);
         image_free(&raw);
         if (rc != IMG_OK) {
             icons[free_slot].state = -1;
@@ -526,11 +540,29 @@ static void game_fallback(const OrbitGame *g, int x, int y, int w, int h, int r)
     int size = h * 38 / 100, tw = text_width(ini, size);
     bold(x + (w - tw) / 2, y + (h - size) / 2 - size / 8, size, blend(C_TEXT, c, 60), ini, w);
 }
+/* 1.5.1: an icon in a box of another shape (square PS4 icon in a 320:176 slot): fitted, centred on
+ * its own colour, never stretched */
+static void icon_draw(const OrbitImage *img, int x, int y, int w, int h, int r, int fade, uint32_t avg) {
+    if ((int64_t)img->w * h * 100 >= (int64_t)img->h * w * 97 && (int64_t)img->w * h * 97 <= (int64_t)img->h * w * 100) {
+        blit(img, x, y, w, h, r, fade, 255);
+        return;
+    }
+    int fw = w, fh = h;
+    if ((int64_t)img->w * h > (int64_t)img->h * w)
+        fh = (int)((int64_t)img->h * w / img->w);
+    else
+        fw = (int)((int64_t)img->w * h / img->h);
+    rrect(x, y, w, h, r, blend(0x000000, avg, 150));
+    blit(img, x + (w - fw) / 2, y + (h - fh) / 2, fw, fh, r < fw / 2 ? r : fw / 2, fade, 255);
+}
 static void game_art(const OrbitGame *g, int x, int y, int w, int h, int r, int fade, uint32_t *avg) {
     OrbitImage *img = NULL;
-    int rc = icon_get(g->icon, &img, avg);
+    uint32_t c = C_ACCENT;
+    int rc = icon_get(g->icon, &img, &c);
+    if (avg && !rc)
+        *avg = c;
     if (!rc && img)
-        blit(img, x, y, w, h, r, fade, 255);
+        icon_draw(img, x, y, w, h, r, fade, c);
     else if (rc > 0) /* still loading: calm placeholder of the same size */
         rrect_a(x, y, w, h, r, 0xffffff, 12);
     else
@@ -555,8 +587,10 @@ static void game_tile(const OrbitGame *g, int x, int y, int w, int h, int r) {
     rrect(x, y, w, h, r, blend(C_BG, avg, 70));
     rrect_a(x, y + h - h / 3, w, h / 3, r, 0x000000, 50);
     int iw = w - 16, ih = iw * 176 / 320;
+    if (!rc && ic && (int64_t)ic->w * 176 != (int64_t)ic->h * 320) /* PS4: square icon, as large as fits */
+        ih = ic->h * iw / ic->w < h - 40 ? ic->h * iw / ic->w : h - 40;
     if (!rc && ic)
-        blit(ic, x + 8, y + (h - ih) / 2 - 10, iw, ih, 8, 0, 255);
+        icon_draw(ic, x + 8, y + (h - ih) / 2 - 10, iw, ih, 8, 0, avg);
     else
         rrect_a(x + 8, y + (h - ih) / 2 - 10, iw, ih, 8, 0xffffff, 12);
     ring_rect(x, y, w, h, r, 1, 0xffffff, 24);
@@ -739,7 +773,12 @@ static void hero(const UiState *s, const UiLocal *l) {
         /* empty state: new user without games */
         orbit_mark(HERO_X + 640, HERO_Y + 150, 54);
         text(HERO_X + 36, HERO_Y + 40, 15, C_ACCENT, T(T_WELCOME_NEW), 400);
-        bold(HERO_X + 36, HERO_Y + 70, 36, C_TEXT, T(T_HERO_EMPTY_TITLE), 520);
+        /* 1.5.1: the title must fit next to the planet (it was cut off in German): smaller type
+         * for long translations instead of "..." */
+        int ts = 36;
+        while (ts > 24 && text_width(T(T_HERO_EMPTY_TITLE), ts) > 500)
+            ts -= 2;
+        bold(HERO_X + 36, HERO_Y + 70 + (36 - ts) / 2, ts, C_TEXT, T(T_HERO_EMPTY_TITLE), 510);
         wrapped(HERO_X + 36, HERO_Y + 128, 18, C_MUTED, T(T_HERO_EMPTY_SUB), 460, 3, 8);
         int bx = HERO_X + 36, by = HERO_Y + HERO_H - 80;
         bx += pill(bx, by, T(T_BTN_JOIN), focused && l->home_item == 0, 1) + 14;
@@ -753,11 +792,11 @@ static void hero(const UiState *s, const UiLocal *l) {
         int ax = HERO_X + 368, ay = HERO_Y + 28, aw = 404, ah = 222;
         const OrbitImage *cov = cover_for(g);
         if (cov) {
-            /* the box cover stands upright at the right end; ICON0 stays as a dim backdrop */
+            /* the box cover stands upright at the right end. 1.5.1: no ICON0 behind it any more
+             * (players read it as a second, wrong picture): the cover stands alone */
             int cw = ah * COVER_W / COVER_H, cx = ax + aw - cw;
             OrbitImage *ic = NULL;
-            if (!icon_get(g->icon, &ic, &avg) && ic)
-                blit(ic, ax, ay, aw, ah, 16, 120, 90);
+            (void)icon_get(g->icon, &ic, &avg); /* only for the colour of the bottom band */
             rrect_a(cx - 6, ay + 6, cw + 12, ah + 2, 14, 0x000000, 90); /* soft shadow */
             blit(cov, cx, ay, cw, ah, 10, 0, 255);
             ring_rect(cx, ay, cw, ah, 10, 1, 0xffffff, 40);

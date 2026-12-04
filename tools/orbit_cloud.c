@@ -488,6 +488,7 @@ int main(int argc, char **argv) {
         port = ORBIT_PORT;
     if (argc > 5 && atol(argv[5]) > 0)
         orbit_img_quota_default = (size_t)atol(argv[5]) * 1024;
+    orbit_always_on = 1; /* 1.5.1: friends keep their private chats here (store.c "dm_peer") */
     const char *langs = getenv("ORBIT_LANG_DIR"); /* ru, uk, pl, nb-NO channel names */
     if (langs && langs[0])
         i18n_load_dir(langs);

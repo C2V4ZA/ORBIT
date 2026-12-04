@@ -8,14 +8,14 @@ export OO_PS4_TOOLCHAIN
 TC := $(OO_PS4_TOOLCHAIN)
 CC := clang-18
 LD := ld.lld-18
-VERSION := 1.5.0
+VERSION := 1.5.1
 TITLE := ORBIT
 TITLE_ID := ORBT00001
 CONTENT_ID := IV0000-ORBT00001_00-ORBITCHATPS4V001
 BUILD := build
 
 CORE := chatimg.c games.c covers.c covers_net.c image.c gif.c anim.c jpeg.c avatar.c upload.c emoji.c sfx.c \
-        suggest.c update.c directory.c sealed.c presence.c goldhen_plugins.c watch.c i18n.c platform.c store.c network.c \
+        suggest.c update.c directory.c sealed.c dmseal.c presence.c goldhen_plugins.c watch.c i18n.c platform.c store.c network.c \
         nat.c session.c relay.c bore.c voice_core.c transition.c app.c ui.c main_ps3.c
 SRC := $(addprefix $(PS3)/src/,$(CORE)) $(PS3)/vendor/cJSON.c $(PS3)/vendor/monocypher.c \
        $(PS3)/vendor/qrcodegen.c src/ps4_platform.c src/ps4_video.c src/voice_ps4.c src/dns_fallback.c
@@ -77,7 +77,23 @@ $(BUILD)/orbit_notify.prx: $(PLUGIN_SRC) $(PS3)/include/notify_core.h $(PS3)/inc
 	cd $(BUILD)/plugin && $(TC)/bin/linux/create-fself -in=orbit_notify.elf -out=orbit_notify.oelf \
 		--lib=../orbit_notify.prx --paid 0x3800000000000011 > /dev/null
 
-pkg: $(BUILD)/eboot.bin $(BUILD)/orbit_notify.prx
+# 1.5.1: the same logic as a GoldHEN payload (its own program, for when ORBIT is closed). A payload
+# started by GoldHEN's PayLoader gets no import resolution (hardware, Test 2): the ELF must not have
+# a single undefined symbol - system calls and run-time lookups only (plugin/notify_payload_ps4.c).
+PAYLOAD_SRC := plugin/notify_payload_ps4.c $(PS3)/src/notify_core.c $(PS3)/src/watch.c $(PS3)/vendor/monocypher.c
+PAYLOAD_CFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -isysroot $(TC) -isystem $(TC)/include -std=gnu11 -O2 \
+          -Wall -Wextra -Wno-unused-parameter -ffreestanding -fno-builtin -fno-stack-protector \
+          -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -fvisibility=hidden \
+          -DORBIT_PS4 -I$(PS3)/include -I$(PS3)/vendor
+payload: $(BUILD)/orbit_notify.elf
+$(BUILD)/orbit_notify.elf: $(PAYLOAD_SRC) $(PS3)/include/notify_core.h $(PS3)/include/watch.h
+	mkdir -p $(BUILD)/payload
+	for f in $(PAYLOAD_SRC); do $(CC) $(PAYLOAD_CFLAGS) -c $$f -o $(BUILD)/payload/$$(basename $${f%.c}).o || exit 1; done
+	$(LD) $(BUILD)/payload/*.o -o $@ -m elf_x86_64 -pie --script $(TC)/link.x -e _start --gc-sections
+	@undef=$$(llvm-nm-18 -u $@ | grep -v " w " || true); if [ -n "$$undef" ]; then echo "payload has imports:"; echo "$$undef"; rm -f $@; exit 1; fi
+	@echo "PASS: payload ELF has no imports (system calls and run-time lookups only)"
+
+pkg: $(BUILD)/eboot.bin $(BUILD)/orbit_notify.prx $(BUILD)/orbit_notify.elf
 	VERSION=$(VERSION) TITLE='$(TITLE)' TITLE_ID=$(TITLE_ID) CONTENT_ID=$(CONTENT_ID) bash tools/package.sh
 
 clean:

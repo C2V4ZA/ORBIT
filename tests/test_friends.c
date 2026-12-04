@@ -2,6 +2,8 @@
  * Friend code -> request -> accept on both PS3s -> private chat -> server with template ->
  * friend added to the server -> offline queue delivered after the host comes back. */
 #include "avatar.h"
+#include "dmseal.h"
+#include "i18n.h"
 #include "notify_core.h"
 #include "ui.h"
 #include "voice.h"
@@ -194,8 +196,17 @@ int main(void) {
     app_open(&B, 0, -1, -1);
     want_text = "Klar, in 5 min!";
     assert(!app_send(&A, want_text));
+    /* 1.5.1: this friend chat is end-to-end encrypted; the host's 96-byte preview cannot be opened,
+       so the note names the sender and says "encrypted message", never the text or the ciphertext */
+    const char *sent = want_text;
+    want_text = T(T_E2EE_PREVIEW);
     assert(wait_for(&B, note_with, 15000));
-    printf("PASS: notification for a new private message (text quoted unchanged)\n");
+    view.revision = 0;
+    app_snapshot(&B, &view);
+    for (int i = 0; i < view.note_count; i++)
+        assert(!strstr(view.notes[i].text, sent) && !strstr(view.notes[i].text, DMSEAL_PREFIX));
+    want_text = sent;
+    printf("PASS: notification for a new encrypted private message (sender shown, no text, no ciphertext)\n");
 
     /* 1.2 profile picture: A sets one, B sees its name and fetches it from A's PS3 */
     {

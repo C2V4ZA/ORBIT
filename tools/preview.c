@@ -507,6 +507,16 @@ int main(int argc, char **argv) {
         l->tab = TAB_GAMES;
         l->grid_focus = 0;
         shot(tag, "0e-games", s, l);
+        { /* 1.5.1: a PS4 title: square icon0.png (512x512) from appmeta, no box cover */
+            OrbitGame p4[2] = {games[0], games[1]};
+            snprintf(p4[0].id, sizeof(p4[0].id), "CUSA00001");
+            snprintf(p4[0].title, sizeof(p4[0].title), "PS4 Test Game");
+            snprintf(p4[0].cat, sizeof(p4[0].cat), "gd");
+            snprintf(p4[0].icon, sizeof(p4[0].icon), "build/preview-art/ps4-square.png");
+            ui_set_games(p4, 2, 0);
+            shot(tag, "0i-games-ps4", s, l);
+            ui_set_games(games, 7, 0);
+        }
         ui_set_games(NULL, 0, 0);
         s->browse_count = 0;
         set_row(s, l, TAB_HOME, ROW_ACTION, 0, 0, 0);
@@ -514,6 +524,13 @@ int main(int argc, char **argv) {
         s->call_state = CALL_ONLINE;
         set_row(s, l, TAB_SERVERS, ROW_CHANNEL, g->link, g->id, gen->id);
         shot(tag, "2-server-chat", s, l);
+        s->typing_n = 2; /* 1.5.1: "... are typing" above the composer */
+        snprintf(s->typing[0], sizeof(s->typing[0]), "Kim");
+        snprintf(s->typing[1], sizeof(s->typing[1]), "ZORO");
+        s->revision++;
+        shot(tag, "2d-chat-typing", s, l);
+        s->typing_n = 0;
+        s->revision++;
         { /* 1.4: a screenshot in the chat, then full screen */
             UiState *pics = malloc(sizeof(*pics));
             *pics = *s;
@@ -547,6 +564,51 @@ int main(int argc, char **argv) {
         s->selected = 2;
         s->channel = 0;
         shot(tag, "7-messages", s, l);
+        { /* 1.5.1: end-to-end encrypted friend chat: old messages, divider, one not encrypted */
+            UiState *e = malloc(sizeof(*e));
+            *e = *s;
+            e->e2ee = 1;
+            e->message_count = 0;
+            e->call_state = CALL_OFF;
+            e->outbox_count = 0;
+            msg(e, "Lena", 0, 7200, "Hey, bist du heute Abend online?", 3);
+            msg(e, "Alex", 1, 7100, "Klar, ab 20 Uhr!", 2);
+            msg(e, "Lena", 0, 400, "Neue Version ist drauf :)", 3);
+            msg(e, "Alex", 1, 300, "Bei mir auch, jetzt ist alles verschlüsselt.", 2);
+            msg(e, "Lena", 0, 120, "Das hier kam von einer alten Version.", 3);
+            e->messages[0].plain = e->messages[1].plain = e->messages[4].plain = 1;
+            shot(tag, "7b-messages-e2ee", e, l);
+            l->page = PAGE_NEWS; /* 1.5.1: What's new after an update */
+            shot(tag, "0b-whats-new", e, l);
+            l->page = PAGE_CHAT;
+            /* 1.5.1: Friends -> X on a friend -> the private chat opens -> write */
+            e->selected = -1;
+            set_row(e, l, TAB_FRIENDS, ROW_FRIEND, 0, 0, 0);
+            shot(tag, "20-friend-x", e, l);
+            /* X: straight to Messages, the chat is still being made */
+            e->fm_wait = 1;
+            snprintf(e->fm_name, sizeof(e->fm_name), "%.48s", e->groups[2].name);
+            set_row(e, l, TAB_MESSAGES, ROW_DM, e->groups[2].link, e->groups[2].id, 0);
+            shot(tag, "20b-friend-x-wait", e, l);
+            e->fm_wait = 0;
+            e->selected = 2;
+            e->channel = 0;
+            set_row(e, l, TAB_MESSAGES, ROW_DM, e->groups[2].link, e->groups[2].id, 0);
+            shot(tag, "21-friend-chat", e, l);
+            l->kb_active = 1;
+            l->kb_layout = i18n_keyboard(lang);
+            l->kb_mode = 2;
+            l->kb_max = 527;
+            l->kb_row = 2;
+            l->kb_col = 4;
+            snprintf(l->kb_title, sizeof(l->kb_title), "%s", e->groups[2].name);
+            snprintf(l->kb_text, sizeof(l->kb_text), "%s", "Bin in 5 Minuten online!");
+            shot(tag, "22-friend-write", e, l);
+            l->kb_active = 0;
+            msg(e, "Alex", 1, 5, "Bin in 5 Minuten online!", 2);
+            shot(tag, "23-friend-sent", e, l);
+            free(e);
+        }
         s->selected = 0;
         s->channel = gen->id;
         set_row(s, l, TAB_SERVERS, ROW_CHANNEL, g->link, g->id, gen->id);

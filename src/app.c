@@ -4,9 +4,11 @@
  * one encrypted link per meeting point (also to every friend's PS3), signs in automatically with
  * a per-console secret plus a signed public identity, and saves everything. */
 #include "avatar.h"
+#include <stdarg.h>
 #include "utf8copy.h"
 #include "anim.h"
 #include "chatimg.h"
+#include "dmseal.h"
 #include "gif.h"
 #include "monocypher.h"
 #include "notify_core.h"
@@ -16,6 +18,9 @@
 #include "ui.h"
 #include "voice.h"
 #include <arpa/inet.h>
+#ifdef ORBIT_PS4
+#include <sys/socket.h>
+#endif
 #include <ctype.h>
 #include <stddef.h>
 #include <errno.h>
@@ -69,6 +74,18 @@ static cJSON *command(const char *op) {
 static void copy_pic(char out[33], const cJSON *x);
 static void copy_anim(char out[33], const cJSON *x);
 static void upl_start_locked(OrbitApp *a, int link, const char *hash, cJSON *then);
+void (*app_trace_hook)(const char *step);
+static void tracef(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void tracef(const char *fmt, ...) {
+    if (!app_trace_hook)
+        return;
+    char line[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    app_trace_hook(line);
+}
 cJSON *app_cmd(const char *op, int group) {
     cJSON *q = command(op);
     if (group >= 0)
@@ -79,6 +96,103 @@ static void wipe_token(cJSON *q) {
     cJSON *t = cJSON_GetObjectItemCaseSensitive(q, "token");
     if (cJSON_IsString(t))
         crypto_wipe(t->valuestring, strlen(t->valuestring));
+}
+static UiGroup *find_group(AppLink *L, int gid);
+/* ---------- 1.5.1 end-to-end encryption of 1:1 friend chats (dmseal.h, docs/next/E2EE.md) ---------- */
+/* The friend in a 1:1 private chat, when this console's own friend list knows their Orbit ID
+ * (it came with the friend code). Exactly these chats are encrypted. */
+static int dm_friend_pub_locked(const OrbitApp *a, const UiGroup *g, uint8_t pub[32]) {
+    if (!g || g->kind != GK_DM || g->ndm != 1 || !g->dm[0].oid[0])
+        return -1;
+    for (int k = 0; k < a->friend_count; k++) {
+        const UiFriend *f = &a->friends[k];
+        if (strcmp(f->fid, g->dm[0].oid) || strlen(f->pub) != 64 || orbit_unhex(pub, f->pub, 32))
+            continue;
+        char id[ORBIT_ID_TEXT];
+        orbit_id_text(id, pub); /* the Orbit ID text must really belong to this key */
+        if (!strcmp(id, g->dm[0].oid))
+            return 0;
+    }
+    return -1;
+}
+static int dm_key_locked(OrbitApp *a, const uint8_t pub[32], uint8_t key[32]) {
+    for (int i = 0; i < a->dmkey_n; i++)
+        if (!memcmp(a->dmkey[i].pub, pub, 32)) {
+            memcpy(key, a->dmkey[i].key, 32);
+            return 0;
+        }
+    if (dmseal_key(key, a->id_secret, a->id_pub, pub))
+        return -1;
+    if (a->dmkey_n < ORBIT_FRIENDS) {
+        memcpy(a->dmkey[a->dmkey_n].pub, pub, 32);
+        memcpy(a->dmkey[a->dmkey_n].key, key, 32);
+        a->dmkey_n++;
+    }
+    return 0;
+}
+int app_chat_encrypted(OrbitApp *a, int link, int gid) {
+    LOCK(a);
+    uint8_t pub[32];
+    int on = link >= 0 && link < APP_LINKS && !dm_friend_pub_locked(a, find_group(&a->links[link], gid), pub);
+    UNLOCK(a);
+    return on;
+}
+/* Seals the first part of text (as much as fits one message) for the chat gid on L.
+ * 1 = sealed into out, *used = bytes of text in it; 0 = not an encrypted chat; -1 = failed */
+static int seal_locked(OrbitApp *a, AppLink *L, int gid, const char *text, char *out, size_t cap, size_t *used) {
+    uint8_t pub[32], key[32], nonce[24];
+    if (dm_friend_pub_locked(a, find_group(L, gid), pub))
+        return 0;
+    if (dm_key_locked(a, pub, key) || orbit_random(nonce, sizeof(nonce))) {
+        crypto_wipe(key, sizeof(key));
+        return -1;
+    }
+    char part[DMSEAL_MAX_TEXT + 1];
+    size_t n = dmseal_split(text, DMSEAL_MAX_TEXT);
+    memcpy(part, text, n);
+    part[n] = 0;
+    int rc = n ? dmseal_seal(out, cap, key, a->id_pub, part, nonce) : -1;
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(part, sizeof(part));
+    if (rc)
+        return -1;
+    *used = n;
+    return 1;
+}
+/* Opens a received message of chat gid on L in place. In an encrypted chat a message that is not
+ * sealed (older version, or put there by the host) is marked as such; one that cannot be opened
+ * says so instead of showing anything. Reply quotes come from the opened messages here. */
+static void unseal_locked(OrbitApp *a, AppLink *L, int gid, UiMessage *u) {
+    UiGroup *g = find_group(L, gid);
+    uint8_t pub[32], key[32];
+    int chat = !dm_friend_pub_locked(a, g, pub);
+    if (dmseal_is(u->rtext)) { /* the host's 96-byte quote of a sealed message cannot be opened */
+        const char *q = T(T_E2EE_PREVIEW);
+        for (int i = 0; i < L->message_count; i++)
+            if (L->messages[i].id == u->reply && &L->messages[i] != u && !dmseal_is(L->messages[i].text))
+                q = L->messages[i].text;
+        orbit_copy(u->rtext, sizeof(u->rtext), q);
+    }
+    u->plain = 0;
+    if (u->flags & MF_DELETED)
+        return;
+    if (!dmseal_is(u->text)) {
+        if (chat && (u->text[0] || u->img[0]))
+            u->plain = 1; /* readable by the host: the chat view marks it (ui.c chat_view) */
+        return;
+    }
+    const uint8_t *author = NULL;
+    if (chat && !strcmp(u->oid, a->oid))
+        author = a->id_pub;
+    else if (chat && !strcmp(u->oid, g->dm[0].oid))
+        author = pub;
+    char t[DMSEAL_MAX_TEXT + 1];
+    int ok = author && !dm_key_locked(a, pub, key) && !dmseal_open(t, sizeof(t), key, author, u->text);
+    crypto_wipe(key, sizeof(key));
+    orbit_copy(u->text, sizeof(u->text), ok ? t : T(T_E2EE_BAD));
+    if (!ok)
+        u->plain = 2;
+    crypto_wipe(t, sizeof(t));
 }
 static UiGroup *find_group(AppLink *L, int gid) {
     for (int i = 0; i < L->group_count; i++)
@@ -438,13 +552,34 @@ static void notify_template(FILE *f, const char *key, int text) {
     fprintf(f, "%s\t%s\n", key, t);
 }
 static int shield_tunnels_locked(OrbitApp *a, uint32_t out[2]);
+#ifdef ORBIT_PS4
+void ps4_log(const char *fmt, ...);
+/* 1.5.1 Test 8: the payload found no notify.cfg on a real PS4 - say what happened, once per change */
+static void notify_cfg_log(const char *step, int err, int hosts) {
+    static char last[64];
+    char now[64];
+    snprintf(now, sizeof(now), "%s %d %d", step, err, hosts);
+    if (strcmp(now, last)) {
+        orbit_copy(last, sizeof(last), now);
+        ps4_log("notify.cfg: %s errno %d hosts %d", step, err, hosts);
+    }
+}
+#else
+#define notify_cfg_log(step, err, hosts) ((void)(step), (void)(err), (void)(hosts))
+#endif
 static void write_notify_locked(OrbitApp *a) {
     char path[512], tmp[520];
+#ifdef ORBIT_PS4
+    orbit_copy(path, sizeof(path), NOTIFY_CONFIG); /* readable by the payload (notify_core.h) */
+#else
     snprintf(path, sizeof(path), "%s/notify.cfg", a->data_dir);
+#endif
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
-    if (!f)
+    if (!f) {
+        notify_cfg_log("open failed", errno, 0);
         return;
+    }
     fprintf(f, "ORBITNOTIFY\t1\non\t%d\ndm\t%d\nserver\t%d\npreview\t%d\nbusy\t%d\n", a->set.bg != 0,
             (a->set.notify >> N_DM) & 1, (a->set.notify >> N_GROUP) & 1, a->set.bg_preview != 0,
             a->me.status == ST_BUSY || a->set.dnd); /* "busy" mutes the XMB pop-ups */
@@ -486,6 +621,18 @@ static void write_notify_locked(OrbitApp *a) {
             if (inet_pton(AF_INET, L->host, &din) != 1 || !orbit_shield_allows(ntohl(din.s_addr), L->port, tun, nt))
                 dhost = "0.0.0.0", dport = 0;
         }
+#if defined(__PPU__) || defined(ORBIT_PS4)
+        if (!strcmp(relay, "0")) {
+            /* 1.5.1: no IPv4 relay for this link (e.g. a relay saved by name): the same fallback
+             * the app uses (relay.c), the official relay on port 443 */
+            char *colon;
+            orbit_copy(relay, sizeof(relay), ORBIT_CLOUD_RELAY_443);
+            if ((colon = strchr(relay, ':')) != NULL) {
+                *colon = 0;
+                rport = atoi(colon + 1);
+            }
+        }
+#endif
         if (!strcmp(dhost, "0.0.0.0") && !strcmp(relay, "0"))
             continue; /* no allowed way to reach this host in the background */
         fprintf(f, "host\t%s\t%d\t%s\t%d\t%s\t%s\t%s\t%s\n", dhost, dport, relay, rport, tag,
@@ -495,8 +642,17 @@ static void write_notify_locked(OrbitApp *a) {
             if (L->groups[g].id >= 0 && L->groups[g].id < ORBIT_GROUPS && a->chat_muted[i][L->groups[g].id])
                 fprintf(f, "mute\t%s\t%d\n", L->server, L->groups[g].id);
     }
-    if (fclose(f) == 0)
-        replace_file(tmp, path);
+    if (fclose(f) == 0) {
+        errno = 0;
+        int rc = replace_file(tmp, path);
+#ifdef ORBIT_PS4
+        if (!rc && chmod(path, 0644))
+            notify_cfg_log("chmod failed", errno, hosts);
+        else
+#endif
+            notify_cfg_log(rc ? "rename failed" : "written", rc ? errno : 0, hosts);
+    } else
+        notify_cfg_log("close failed", errno, hosts);
     /* 1.2: the presence plugin's switch (presence.h) */
     snprintf(path, sizeof(path), "%s/presence.cfg", a->data_dir);
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -802,6 +958,7 @@ static void load_profile(OrbitApp *a) {
             continue;
         UiOutbox *o = &a->outbox[a->outbox_count];
         o->group = num(x, "group", -1);
+        o->reply = 0;
         o->channel = num(x, "ch", -1);
         o->time = unum(x, "time");
         orbit_copy(o->text, sizeof(o->text), t);
@@ -1016,6 +1173,8 @@ static OrbitLink *link_open(OrbitApp *a, AppLink *L, int voice) {
     }
     if (server[0] && !voice) {
         LOCK(a);
+        L->always = num(r, "always", 0) == 1;
+        L->peer_n = L->peer_failed_n = 0; /* a new connection: ask for the friends' chats again */
         if (strlen(orbit_string(r, "owner_pub")) == 64) {
             copy(L->owner_pub, sizeof(L->owner_pub), r, "owner_pub");
             copy(L->owner_id, sizeof(L->owner_id), r, "owner_id");
@@ -1171,6 +1330,8 @@ static void apply_groups(OrbitApp *a, AppLink *L, const cJSON *r) {
                 copy(h->topic, sizeof(h->topic), c, "topic");
                 copy(h->lname, sizeof(h->lname), c, "lname");
                 copy(h->ltext, sizeof(h->ltext), c, "ltext");
+                if (dmseal_is(h->ltext)) /* 1.5.1: the host only has the encrypted text */
+                    orbit_copy(h->ltext, sizeof(h->ltext), T(T_E2EE_PREVIEW));
                 /* my own message counts as read */
                 if (cJSON_IsTrue(cJSON_GetObjectItem(c, "lmine")) && h->last > a->seen[index][id][h->id]) {
                     a->seen[index][id][h->id] = h->last;
@@ -1300,7 +1461,12 @@ static void apply_groups(OrbitApp *a, AppLink *L, const cJSON *r) {
             int still = 0;
             for (int j = 0; j < L->group_count; j++)
                 still |= L->groups[j].id == backup[k].id;
-            if (!still && backup[k].kind == GK_SERVER && !(a->selected_link == index && a->busy)) {
+            if (!still)
+                tracef("link %d: group %d gone", index, backup[k].id);
+            int mine = a->left_link == index && a->left_gid1 == backup[k].id + 1;
+            if (mine)
+                a->left_gid1 = 0; /* the server this console left itself: no "removed" note */
+            if (!still && !mine && backup[k].kind == GK_SERVER && !(a->selected_link == index && a->busy)) {
                 char line[200];
                 TF(line, sizeof(line), T_N_REMOVED, backup[k].name);
                 add_note(a, N_MODERATION, index, backup[k].id, -1, line);
@@ -1319,6 +1485,19 @@ static void apply_groups(OrbitApp *a, AppLink *L, const cJSON *r) {
             L->left_sent = lnow + 10000;
         }
     }
+    /* 1.5.1: "message a friend" waits for the chat (fm_next): open it as soon as it is here */
+    if (a->fm.active && a->fm.pending && !a->fm.inflight)
+        for (int i = 0; i < L->group_count; i++) {
+            const UiGroup *x = &L->groups[i];
+            if (x->kind == GK_DM && x->ndm == 1 && !strcmp(x->dm[0].oid, a->fm.fid)) {
+                a->selected_link = index;
+                a->selected_group = x->id;
+                a->selected_channel = -1;
+                a->fm.active = 0;
+                a->changed++;
+                break;
+            }
+        }
     a->groups_loaded[index] = 1;
     /* Redraw only when something visible changed: no needless full-screen renders. */
     int changed = before != L->group_count || L->cached ||
@@ -1362,12 +1541,52 @@ static void parse_message(UiMessage *u, const cJSON *m, int me) {
         k++;
     }
 }
-static void apply_history(OrbitApp *a, AppLink *L, int gid, int ch, const cJSON *r) {
+static void apply_typing(OrbitApp *a, AppLink *L, const cJSON *r) {
+    LOCK(a);
+    int n = 0;
+    const cJSON *t;
+    cJSON_ArrayForEach(t, cJSON_GetObjectItem(r, "typing")) {
+        if (n == (int)(sizeof(L->typing) / sizeof(L->typing[0])))
+            break;
+        int gid = num(t, "group", -1), ch = num(t, "channel", -1);
+        if (gid < 0 || gid >= ORBIT_GROUPS || ch < 0 || ch >= ORBIT_CHANNELS)
+            continue;
+        L->typing[n].group = gid;
+        L->typing[n].channel = ch;
+        copy(L->typing[n].name, sizeof(L->typing[n].name), t, "name");
+        copy(L->typing[n].oid, sizeof(L->typing[n].oid), t, "oid");
+        n++;
+    }
+    if (n || L->typing_n) {
+        L->typing_n = n;
+        a->changed++;
+    }
+    UNLOCK(a);
+}
+void app_typing(OrbitApp *a, int on) {
+    LOCK(a);
+    a->typing_until = on ? orbit_millis() + 4000 : 0;
+    UNLOCK(a);
+}
+/* returns 1 when the reply was not used yet (sealed messages before the friend list is known) */
+static int apply_history(OrbitApp *a, AppLink *L, int gid, int ch, const cJSON *r) {
     LOCK(a);
     int index = (int)(L - a->links);
     if (a->selected_link != index || a->selected_group != gid || a->selected_channel != ch) {
         UNLOCK(a);
-        return;
+        return 0;
+    }
+    if (!a->friends_loaded) { /* 1.5.1: the keys of encrypted chats come from the friend list */
+        const char *lists[2] = {"messages", "changed"};
+        for (int k = 0; k < 2; k++) {
+            const cJSON *x;
+            cJSON_ArrayForEach(x, cJSON_GetObjectItem(r, lists[k])) {
+                if (dmseal_is(orbit_string(x, "text")) || dmseal_is(orbit_string(x, "rtext"))) {
+                    UNLOCK(a);
+                    return 1;
+                }
+            }
+        }
     }
     if (L->history_group != gid || L->history_channel != ch) {
         L->history_group = gid;
@@ -1386,6 +1605,7 @@ static void apply_history(OrbitApp *a, AppLink *L, int gid, int ch, const cJSON 
         }
         UiMessage *u = &L->messages[L->message_count++];
         parse_message(u, m, L->user);
+        unseal_locked(a, L, gid, u);
         if (gid >= 0 && ch >= 0 && ch < ORBIT_CHANNELS && (uint32_t)id > a->seen[index][gid][ch]) {
             a->seen[index][gid][ch] = (uint32_t)id;
             a->dirty = 1;
@@ -1395,14 +1615,17 @@ static void apply_history(OrbitApp *a, AppLink *L, int gid, int ch, const cJSON 
     cJSON_ArrayForEach(m, cJSON_GetObjectItem(r, "changed")) {
         int id = num(m, "id", 0);
         for (int i = 0; i < L->message_count; i++)
-            if (L->messages[i].id == id)
+            if (L->messages[i].id == id) {
                 parse_message(&L->messages[i], m, L->user);
+                unseal_locked(a, L, gid, &L->messages[i]);
+            }
     }
     uint32_t mrev = unum(r, "mrev");
     if (mrev > L->history_rev)
         L->history_rev = mrev;
     a->changed++;
     UNLOCK(a);
+    return 0;
 }
 /* ---------- Privacy Shield (docs/next/PRIVACY-SHIELD.md) ---------- */
 int app_shield_default = 1;
@@ -1760,16 +1983,33 @@ static int flush_outbox(OrbitApp *a, AppLink *L, OrbitLink *c) {
         UNLOCK(a);
         if (k < 0)
             return 0;
+        /* 1.5.1: kept readable on this console, encrypted when it is sent */
+        char wire[DMSEAL_WIRE_MAX + 1];
+        size_t used = strlen(o.text);
+        LOCK(a);
+        int sealed = seal_locked(a, L, o.group, o.text, wire, sizeof(wire), &used);
+        UNLOCK(a);
+        if (sealed < 0)
+            return 0; /* try again later; nothing readable goes out */
         cJSON *q = app_cmd("send", o.group);
         cJSON_AddNumberToObject(q, "channel", o.channel);
-        cJSON_AddStringToObject(q, "text", o.text);
+        cJSON_AddStringToObject(q, "text", sealed ? wire : o.text);
+        if (o.reply > 0)
+            cJSON_AddNumberToObject(q, "reply", o.reply);
+        crypto_wipe(wire, sizeof(wire));
         cJSON *r = orbit_exchange(c, q);
         cJSON_Delete(q);
         if (!r)
             return -1;
         int wait = !success(r) && !strcmp(orbit_string(r, "ekey"), "E_WAIT");
         LOCK(a);
-        if (!wait) {
+        int rest = !wait && success(r) && used < strlen(o.text) && k < a->outbox_count &&
+                   !strcmp(a->outbox[k].text, o.text);
+        if (rest) { /* a long text: the next part goes in the next round */
+            memmove(a->outbox[k].text, a->outbox[k].text + used, strlen(a->outbox[k].text + used) + 1);
+            a->outbox[k].reply = 0;
+            a->dirty = 1;
+        } else if (!wait) {
             if (!success(r)) {
                 char line[260];
                 TF(line, sizeof(line), T_QUEUE_FAILED, error_text(r));
@@ -1989,6 +2229,8 @@ static int run_job(OrbitApp *a, AppLink *L, OrbitLink *c, cJSON *job, int backgr
             if (!strcmp(op, "invite"))
                 a->invite_state = 3;
             notice_locked(a, T(T_INTERRUPTED));
+            if (a->fm.inflight)
+                a->fm.inflight = 0, a->fm.retry = 1;
         }
         UNLOCK(a);
         return -1;
@@ -2014,7 +2256,27 @@ static int run_job(OrbitApp *a, AppLink *L, OrbitLink *c, cJSON *job, int backgr
         cJSON_Delete(r);
         return 0;
     }
+    if (!strcmp(op, "leave") || !strcmp(op, "delete"))
+        tracef("reply %s: link %d %s", op, index, success(r) ? "ok" : "refused");
     LOCK(a);
+    if (!background && a->fm.inflight &&
+        (!strcmp(op, "dm_peer") || !strcmp(op, "dm_owner") || !strcmp(op, "dm_create"))) {
+        a->fm.inflight = 0;
+        if (success(r) && num(r, "group", -1) >= 0)
+            a->fm.active = 0; /* the chat exists: the normal handling below opens it */
+        else {
+            if (success(r))
+                a->fm.pending = 1; /* 24/7 host: the friend's app has not asked there yet */
+            else
+                orbit_copy(a->fm.err, sizeof(a->fm.err), error_text(r));
+            a->fm.retry = 1; /* manager_main tries the next way (fm_next) */
+            a->busy = 0;
+            a->changed++;
+            UNLOCK(a);
+            cJSON_Delete(r);
+            return 0;
+        }
+    }
     if (!success(r)) {
         notice_locked(a, error_text(r));
         if (!strcmp(op, "invite"))
@@ -2076,7 +2338,10 @@ static int run_job(OrbitApp *a, AppLink *L, OrbitLink *c, cJSON *job, int backgr
         a->changed++;
     } else if (!strcmp(op, "send")) {
         a->sent_count++;
-    } else if (!strcmp(op, "create") || !strcmp(op, "dm_create") || !strcmp(op, "join_public")) {
+    } else if (!strcmp(op, "dm_peer") && num(r, "group", -1) < 0) {
+        notice_locked(a, T(T_DM_PEER_WAIT)); /* the friend's app has not asked yet */
+    } else if (!strcmp(op, "create") || !strcmp(op, "dm_create") || !strcmp(op, "dm_owner") ||
+               !strcmp(op, "dm_peer") || !strcmp(op, "join_public")) {
         a->selected_link = index;
         a->selected_group = num(r, "group", -1);
         a->selected_channel = -1;
@@ -2086,6 +2351,7 @@ static int run_job(OrbitApp *a, AppLink *L, OrbitLink *c, cJSON *job, int backgr
         else if (!strcmp(op, "join_public"))
             notice_locked(a, T(T_JOINED));
     } else if (!strcmp(op, "leave") || !strcmp(op, "delete")) {
+        a->left_link = index, a->left_gid1 = num(job, "group", -1) + 1;
         a->selected_group = -1;
         notice_locked(a, T(!strcmp(op, "delete") ? T_DELETED : T_LEFT));
     } else if (!strcmp(op, "home")) {
@@ -2138,8 +2404,12 @@ static int run_job(OrbitApp *a, AppLink *L, OrbitLink *c, cJSON *job, int backgr
         a->search_count = 0;
         const cJSON *x;
         cJSON_ArrayForEach(x, cJSON_GetObjectItem(r, "messages")) {
-            if (a->search_count < UI_RESULTS)
-                parse_message(&a->search[a->search_count++], x, L->user);
+            if (a->search_count < UI_RESULTS) {
+                UiMessage *u = &a->search[a->search_count++];
+                parse_message(u, x, L->user);
+                if (dmseal_is(u->text))
+                    orbit_copy(u->text, sizeof(u->text), T(T_E2EE_PREVIEW));
+            }
         }
         a->search_state = 2;
     } else if (!strcmp(op, "friend_respond") || !strcmp(op, "friend_remove") ||
@@ -2213,8 +2483,8 @@ static void *link_main(void *arg) {
     OrbitApp *a = L->owner;
     int index = (int)(L - a->links);
     OrbitLink *c = NULL;
-    uint64_t poll_at = 0, friends_at = 0, members_at = 0;
-    int watched = -2, watched_ch = -2;
+    uint64_t poll_at = 0, friends_at = 0, members_at = 0, typing_sent = 0;
+    int watched = -2, watched_ch = -2, typing_on = 0, typing_group = -1, typing_ch = -1;
     uint32_t watched_last = 0, watched_rev = 0;
     for (;;) {
         LOCK(a);
@@ -2258,6 +2528,8 @@ static void *link_main(void *arg) {
                     if (a->invite_state == 1)
                         a->invite_state = 3;
                     notice_locked(a, T(T_HOST_OFFLINE));
+                    if (a->fm.inflight)
+                        a->fm.inflight = 0, a->fm.retry = 1;
                 }
                 UNLOCK(a);
                 usleep(100000);
@@ -2285,8 +2557,11 @@ static void *link_main(void *arg) {
                 if (L->backoff < 2000)
                     L->backoff = 2000;
                 L->retry_at = orbit_millis() + L->backoff;
-                /* short waits: a friend should be back within seconds, not half a minute */
-                L->backoff = L->backoff * 2 > 6000 ? 6000 : L->backoff * 2;
+                /* short waits: a friend should be back within seconds, not half a minute. A host
+                 * that stays away (1.5.1: a PS4 log showed a try every 6 s for good) is tried
+                 * less often, up to every 30 s; opening the chat still tries at once. */
+                L->backoff = L->backoff < 6000 ? (L->backoff * 2 > 6000 ? 6000 : L->backoff * 2)
+                                               : (L->backoff + 1000 > 30000 ? 30000 : L->backoff + 1000);
             }
             a->changed++;
             UNLOCK(a);
@@ -2387,6 +2662,72 @@ static void *link_main(void *arg) {
             broken = run_job(a, L, c, q, 1) != 0;
             cJSON_Delete(q);
         }
+        if (!broken) { /* 1.5.1: private chats with friends on a 24/7 host (store.c "dm_peer") */
+            char pub[65] = "";
+            LOCK(a);
+            if (L->always && !L->own && L->state == LINK_ONLINE) {
+                if (L->peer_failed_n && now >= L->peer_retry_at)
+                    L->peer_failed_n = 0; /* friends not on this host yet: ask again now and then */
+                for (int k = 0; k < a->friend_count && !pub[0]; k++) {
+                    const UiFriend *f = &a->friends[k];
+                    if (f->state != FR_FRIENDS || strlen(f->pub) != 64)
+                        continue;
+                    int asked = 0;
+                    for (int j = 0; j < L->peer_n && !asked; j++)
+                        asked = !strcmp(L->peer_asked[j], f->pub);
+                    for (int j = 0; j < L->peer_failed_n && !asked; j++)
+                        asked = !strcmp(L->peer_failed[j], f->pub);
+                    if (!asked)
+                        orbit_copy(pub, sizeof(pub), f->pub);
+                }
+            }
+            UNLOCK(a);
+            if (pub[0]) { /* one per round: never holds up the chat */
+                cJSON *q = command("dm_peer");
+                cJSON_AddStringToObject(q, "pub", pub);
+                cJSON *r = orbit_exchange(c, q);
+                cJSON_Delete(q);
+                int done = r && success(r), made = done && num(r, "group", -1) >= 0;
+                if (!r)
+                    broken = 1;
+                else if (made)
+                    poll_at = 0; /* the chat exists: show it at once */
+                LOCK(a);
+                if (made && L->peer_n < ORBIT_FRIENDS)
+                    orbit_copy(L->peer_asked[L->peer_n++], sizeof(L->peer_asked[0]), pub);
+                else if (r && L->peer_failed_n < ORBIT_FRIENDS) {
+                    /* not made yet: the friend's app has not asked here since the host started (it
+                     * keeps requests in memory only), the friend has no account here, or an older
+                     * host. Ask again: after 30 s while waiting, after 2 min after a refusal. */
+                    orbit_copy(L->peer_failed[L->peer_failed_n++], sizeof(L->peer_failed[0]), pub);
+                    uint64_t again = now + (done ? 30000 : 120000);
+                    if (L->peer_failed_n == 1 || again < L->peer_retry_at)
+                        L->peer_retry_at = again;
+                }
+                UNLOCK(a);
+                cJSON_Delete(r);
+            }
+        }
+        if (!broken) { /* 1.5.1: "... is typing" for the open channel; an older host refuses, that is fine */
+            LOCK(a);
+            int want = watch >= 0 && watch_ch >= 0 && a->typing_until > now;
+            UNLOCK(a);
+            int moved = typing_on && (watch != typing_group || watch_ch != typing_ch);
+            if ((want && (!typing_on || moved || now - typing_sent >= 3000)) || (!want && typing_on)) {
+                cJSON *q = app_cmd("typing", want ? watch : typing_group);
+                cJSON_AddNumberToObject(q, "channel", want ? watch_ch : typing_ch);
+                cJSON_AddNumberToObject(q, "on", want);
+                cJSON *r = orbit_exchange(c, q);
+                cJSON_Delete(q);
+                if (!r)
+                    broken = 1;
+                cJSON_Delete(r);
+                typing_on = want;
+                typing_sent = now;
+                typing_group = watch;
+                typing_ch = watch_ch;
+            }
+        }
         if (!broken && (now >= poll_at || watch != watched || watch_ch != watched_ch)) {
             poll_at = now + 700;
             cJSON *q = command("groups"), *r = orbit_exchange(c, q);
@@ -2395,6 +2736,7 @@ static void *link_main(void *arg) {
                 broken = 1;
             else if (success(r)) {
                 apply_groups(a, L, r);
+                apply_typing(a, L, r);
                 uint32_t mrev = unum(r, "mrev");
                 LOCK(a);
                 int pending_left = 0;
@@ -2459,14 +2801,15 @@ static void *link_main(void *arg) {
                     cJSON_Delete(h);
                     if (!hr)
                         broken = 1;
-                    else if (success(hr)) {
-                        apply_history(a, L, watch, watch_ch, hr);
+                    int deferred = 0;
+                    if (hr && success(hr)) {
+                        deferred = apply_history(a, L, watch, watch_ch, hr);
                         /* More than one page waiting: fetch the rest right away. */
                         if (cJSON_GetArraySize(cJSON_GetObjectItem(hr, "messages")) >= 40)
                             poll_at = 0, last = 0;
                     }
                     cJSON_Delete(hr);
-                    watched = watch;
+                    watched = deferred ? -2 : watch; /* -2: ask again next round */
                     watched_ch = watch_ch;
                     watched_last = last;
                     watched_rev = mrev;
@@ -2505,6 +2848,7 @@ static void *link_main(void *arg) {
     return NULL;
 }
 static int queue(OrbitApp *a, int link, cJSON *job);
+static int fm_next(OrbitApp *a);
 static void broadcast_of(char out[16], const char *ip, const char *mask);
 static void start_link_locked(OrbitApp *a, AppLink *L) {
     L->owner = a;
@@ -2548,8 +2892,8 @@ static void dir_merge_central_locked(OrbitApp *a, const DirCommunity *c) {
         orbit_copy(e->desc, sizeof(e->desc), c->desc);
         orbit_copy(e->host, sizeof(e->host), c->host);
     }
-    if (c->seen > e->seen)
-        e->seen = c->seen;
+    if (c->seen > e->seen || e->seen > (uint32_t)time(NULL)) /* a seen "in the future" came from older */
+        e->seen = c->seen;                                     /* builds without clock correction */
 }
 static int dir_fetch(OrbitApp *a, const DirConfig *cfg) {
     size_t cap = 256 * 1024, n = 0;
@@ -2562,14 +2906,23 @@ static int dir_fetch(OrbitApp *a, const DirConfig *cfg) {
     free(buf);
     if (!p)
         return -1;
-    const cJSON *x;
+    const cJSON *x, *st = cJSON_GetObjectItem(p, "time");
+    /* 1.5.1: "online" compares seen with the console clock, which can be minutes or hours off
+     * (PS3 clock never set, other time zone): seen is moved into console time with the
+     * directory's own clock from the signed list. */
+    int64_t skew = cJSON_IsNumber(st) && st->valuedouble > 0
+                       ? (int64_t)time(NULL) - (int64_t)st->valuedouble
+                       : 0;
     LOCK(a);
     cJSON_ArrayForEach(x, cJSON_GetObjectItem(p, "communities")) {
         DirCommunity c;
         /* the list is signed by the directory, which already checked every entry; the app checks
          * again (it must never trust remote text blindly) */
-        if (!dir_community_parse(x, &c, 1) && c.server[0] && strcmp(c.server, a->server_id))
+        if (!dir_community_parse(x, &c, 1) && c.server[0] && strcmp(c.server, a->server_id)) {
+            if (c.seen && (int64_t)c.seen + skew > 0)
+                c.seen = (uint32_t)((int64_t)c.seen + skew);
             dir_merge_central_locked(a, &c);
+        }
     }
     dir_save_locked(a);
     a->changed++;
@@ -2705,10 +3058,18 @@ static void *manager_main(void *arg) {
     uint64_t nat_at = 0, net_check = 0, active_at = 0;
     for (;;) {
         LOCK(a);
-        int stop = a->stop;
+        int stop = a->stop, fm = a->fm.retry && !a->busy;
+        if (fm)
+            a->fm.retry = 0;
+        if (a->fm.active && !a->fm.inflight && orbit_millis() > a->fm.until) {
+            a->fm.active = 0;
+            a->changed++;
+        }
         UNLOCK(a);
         if (stop)
             break;
+        if (fm)
+            fm_next(a);
         uint64_t now = orbit_millis();
         if (now >= active_at) {
             /* 1.1: the XMB plugin stays quiet while the app is open (notify_core.h) */
@@ -2717,6 +3078,11 @@ static void *manager_main(void *arg) {
             if (f) {
                 fprintf(f, "%u", (unsigned)orbit_unix_time());
                 fclose(f);
+#ifdef ORBIT_PS4
+                static int opened; /* the payload (another user) must read it to stay quiet */
+                if (!opened)
+                    opened = 1, chmod(NOTIFY_ACTIVE, 0644);
+#endif
             }
         }
         if (a->netinfo && now >= net_check) {
@@ -2850,6 +3216,13 @@ static void *manager_main(void *arg) {
         for (int i = 1; i < APP_LINKS; i++) {
             AppLink *L = &a->links[i];
             if (L->used && L->remove && !L->running) {
+                if (a->call_running && a->call_link == i) {
+                    /* 1.5.1: the voice call thread still uses this link: end the call first and
+                     * clear the link only when that thread has stopped */
+                    a->call_leave = 1;
+                    continue;
+                }
+                tracef("link %d removed", i);
                 if (L->thread_joinable) {
                     pthread_t t = L->thread;
                     L->thread_joinable = 0;
@@ -3052,6 +3425,7 @@ void app_stop(OrbitApp *a) {
     crypto_wipe(a->device, 32);
     crypto_wipe(a->server_key, 32);
     crypto_wipe(a->id_secret, 64);
+    crypto_wipe(a->dmkey, sizeof(a->dmkey));
     pthread_mutex_destroy(&a->lock);
 }
 /* ---------- UI side ---------- */
@@ -3165,6 +3539,8 @@ void app_snapshot(OrbitApp *a, UiState *s) {
     orbit_copy(s->friend_code, sizeof(s->friend_code), a->friend_code);
     s->me = a->me;
     s->set = a->set;
+    s->fm_wait = a->fm.active;
+    orbit_copy(s->fm_name, sizeof(s->fm_name), a->fm.name);
     s->group_count = 0;
     s->selected = -1;
     s->channel = a->selected_channel;
@@ -3228,6 +3604,18 @@ void app_snapshot(OrbitApp *a, UiState *s) {
         }
         for (int k = 0; k < s->message_count; k++)
             s->messages[k].blocked = blocked_oid(a, s->messages[k].oid);
+        {
+            uint8_t pub[32];
+            s->e2ee = !dm_friend_pub_locked(a, find_group((AppLink *)L, a->selected_group), pub);
+        }
+        s->typing_n = 0;
+        for (int k = 0; k < L->typing_n; k++)
+            if (L->typing[k].group == a->selected_group && L->typing[k].channel == a->selected_channel &&
+                !blocked_oid(a, L->typing[k].oid)) {
+                if (s->typing_n < 3)
+                    orbit_copy(s->typing[s->typing_n], sizeof(s->typing[0]), L->typing[k].name);
+                s->typing_n++;
+            }
         if (L->state != LINK_ONLINE)
             orbit_copy(s->link_error, sizeof(s->link_error), L->error);
         else if (L->error[0])
@@ -3278,6 +3666,7 @@ void app_open(OrbitApp *a, int link, int group, int channel) {
     LOCK(a);
     if (link >= 0 && link < APP_LINKS && a->links[link].used) {
         if (a->selected_link != link || a->selected_group != group || a->selected_channel != channel) {
+            tracef("open: link %d group %d channel %d", link, group, channel);
             a->selected_link = link;
             a->selected_group = group;
             UiGroup *g = find_group(&a->links[link], group);
@@ -3406,8 +3795,12 @@ static void *cloud_main(void *arg) {
     cJSON_Delete(q);
     char reply[1024];
     size_t n = 0;
-    int rc = body ? http_post(url, body, strlen(body), reply, sizeof(reply) - 1, &n) : -1;
+    int status = 0;
+    int rc = body ? http_post_wait(url, body, strlen(body), reply, sizeof(reply) - 1, &n, 95000, &status) : -1;
     free(body);
+#ifdef ORBIT_PS4
+    ps4_log("24/7 create: result %d, HTTP status %d, reply %d bytes", rc, status, (int)n);
+#endif
     int err = T_CLOUD_E_FAILED;
     char code[ORBIT_INVITE_TEXT] = "";
     if (!rc) {
@@ -3423,8 +3816,8 @@ static void *cloud_main(void *arg) {
                                         : T_CLOUD_E_FAILED;
         }
         cJSON_Delete(r);
-    } else
-        err = T_CLOUD_E_OFFLINE;
+    } else /* 1.5.1: the cloud answered (status != 0) but refused the request: not "unreachable" */
+        err = status ? T_CLOUD_E_FAILED : T_CLOUD_E_OFFLINE;
     int ok = code[0] && !app_join(a, code);
     LOCK(a);
     a->cloud_state = ok ? CLOUD_JOINED : CLOUD_FAILED;
@@ -3473,29 +3866,43 @@ int app_send_reply(OrbitApp *a, const char *text, int reply) {
         return -1;
     LOCK(a);
     int ch = a->selected_channel, online = a->links[link].state == LINK_ONLINE;
-    if (!online) {
+    /* 1.5.1: 1:1 chats with friends are end-to-end encrypted. A text longer than one encrypted
+     * message goes through the outbox, which sends its parts in order (flush_outbox). */
+    char wire[DMSEAL_WIRE_MAX + 1];
+    size_t used = strlen(text);
+    int sealed = online ? seal_locked(a, &a->links[link], gid, text, wire, sizeof(wire), &used) : 0;
+    if (!online || (sealed > 0 && text[used])) {
         /* offline: keep it on this PS3 and deliver it when the host is back */
+        crypto_wipe(wire, sizeof(wire));
         int ok = a->outbox_count < UI_OUTBOX && link_server(a, &a->links[link])[0];
         if (ok) {
             UiOutbox *o = &a->outbox[a->outbox_count];
             o->group = gid;
             o->channel = ch;
+            o->reply = reply > 0 ? reply : 0;
             o->time = orbit_unix_time();
             orbit_copy(o->text, sizeof(o->text), text);
             orbit_copy(a->outbox_server[a->outbox_count], 17, link_server(a, &a->links[link]));
             a->outbox_count++;
             a->sent_count++;
             a->dirty = 1;
-            notice_locked(a, T(T_QUEUED));
+            if (!online)
+                notice_locked(a, T(T_QUEUED));
+            a->changed++;
         } else
             notice_locked(a, T(T_QUEUE_FULL));
         UNLOCK(a);
         return ok ? 0 : -1;
     }
     UNLOCK(a);
+    if (sealed < 0) {
+        app_notice(a, T(T_E2EE_FAILED));
+        return -1;
+    }
     cJSON *q = app_cmd("send", gid);
     cJSON_AddNumberToObject(q, "channel", ch);
-    cJSON_AddStringToObject(q, "text", text);
+    cJSON_AddStringToObject(q, "text", sealed ? wire : text);
+    crypto_wipe(wire, sizeof(wire));
     if (reply > 0)
         cJSON_AddNumberToObject(q, "reply", reply);
     return queue(a, link, q);
@@ -3516,7 +3923,21 @@ static int message_op(OrbitApp *a, const char *op, int id, const char *text, int
     return queue(a, link, q);
 }
 int app_edit(OrbitApp *a, int id, const char *text) {
-    return message_op(a, "edit", id, text, -1);
+    int link, gid;
+    if (selected(a, &link, &gid))
+        return -1;
+    char wire[DMSEAL_WIRE_MAX + 1];
+    size_t used = 0;
+    LOCK(a);
+    int sealed = seal_locked(a, &a->links[link], gid, text, wire, sizeof(wire), &used);
+    UNLOCK(a);
+    if (sealed && (sealed < 0 || text[used])) { /* an edit stays one message */
+        app_notice(a, T(sealed < 0 ? T_E2EE_FAILED : T_E2EE_TOO_LONG));
+        return -1;
+    }
+    int rc = message_op(a, "edit", id, sealed ? wire : text, -1);
+    crypto_wipe(wire, sizeof(wire));
+    return rc;
 }
 int app_delete_message(OrbitApp *a, int id) {
     return message_op(a, "remove_msg", id, NULL, -1);
@@ -3668,6 +4089,10 @@ int app_leave(OrbitApp *a) {
     AppLink *L = &a->links[link];
     UiGroup *g = find_group(L, gid);
     int own = g && (g->perms == P_ALL) && L->own;
+    tracef("leave: link %d group %d own %d online %d servers on link %d call %d", link, gid, own,
+           L->state == LINK_ONLINE, L->group_count, a->call_running && a->call_link == link);
+    if (a->call_running && a->call_link == link && a->call_group == gid)
+        a->call_leave = 1; /* 1.5.1: leaving a server ends its voice call first */
     if (!own && gid == L->code_group)
         L->join_code[0] = 0; /* no reconnecting for a server we left */
     if (!own && g && L->state != LINK_ONLINE) {
@@ -3675,6 +4100,7 @@ int app_leave(OrbitApp *a) {
          * host when it is reachable again, instead of keeping the server forever */
         L->left[gid] = 1;
         L->left_sent = 0;
+        a->left_link = link, a->left_gid1 = gid + 1;
         int k = (int)(g - L->groups);
         memmove(&L->groups[k], &L->groups[k + 1], sizeof(UiGroup) * (size_t)(L->group_count - k - 1));
         memset(&L->groups[--L->group_count], 0, sizeof(UiGroup));
@@ -3780,40 +4206,148 @@ int app_friend_op(OrbitApp *a, int index, const char *op, int accept) {
     }
     return rc;
 }
+/* an existing private chat with exactly this person (call locked). 1.5.1: first the one on a 24/7
+ * host (ORBIT Cloud): it gets messages and background notifications while a console is off. Two
+ * friends on several 24/7 hosts have a chat on each: both consoles take the one on the host with
+ * the smallest server id, so they always write in the same chat. Returns the link, -1 = none. */
+static int friend_dm_locked(OrbitApp *a, const char *fid, int *gid) {
+    for (int pass = 0; pass < 2; pass++) {
+        int best = -1, best_gid = -1;
+        for (int i = 0; i < APP_LINKS && fid[0]; i++) {
+            AppLink *L = &a->links[i];
+            if (!L->used || L->remove || (pass == 0) != (L->always != 0))
+                continue;
+            for (int g = 0; g < L->group_count; g++)
+                if (L->groups[g].kind == GK_DM && L->groups[g].ndm == 1 &&
+                    !strcmp(L->groups[g].dm[0].oid, fid) &&
+                    (best < 0 || strcmp(L->server, a->links[best].server) < 0)) {
+                    best = i;
+                    best_gid = L->groups[g].id;
+                    break;
+                }
+            if (best >= 0 && pass == 1)
+                break; /* consoles' own hosts: the first one found, as before */
+        }
+        if (best >= 0) {
+            *gid = best_gid;
+            return best;
+        }
+    }
+    return -1;
+}
+/* 1.5.1: the user chose another chat while one with a friend was being made: it is not opened
+ * over the chosen one when it arrives (it simply appears in the list) */
+void app_friend_cancel(OrbitApp *a) {
+    LOCK(a);
+    if (a->fm.active) {
+        tracef("friend chat: wait ended by the user");
+        a->fm.active = 0;
+        a->changed++;
+    }
+    UNLOCK(a);
+}
 int app_friend_message(OrbitApp *a, int index) {
     LOCK(a);
+    a->fm.active = 0;
     const UiFriend *f = friend_at(a, index);
     int user = f && f->state == FR_FRIENDS ? f->user : -2;
     char fid[ORBIT_ID_TEXT] = "";
     if (f)
         orbit_copy(fid, sizeof(fid), f->fid);
-    /* an existing private chat with exactly this person, on either PS3 */
-    for (int i = 0; i < APP_LINKS && fid[0]; i++) {
-        AppLink *L = &a->links[i];
-        if (!L->used || L->remove)
-            continue;
-        for (int g = 0; g < L->group_count; g++)
-            if (L->groups[g].kind == GK_DM && L->groups[g].ndm == 1 &&
-                !strcmp(L->groups[g].dm[0].oid, fid)) {
-                int gid = L->groups[g].id;
-                UNLOCK(a);
-                app_open(a, i, gid, -1);
-                return 0;
-            }
+    int gid = -1, link = friend_dm_locked(a, fid, &gid);
+    if (link >= 0) {
+        UNLOCK(a);
+        app_open(a, link, gid, -1);
+        return 0;
     }
     UNLOCK(a);
     if (user == -2) {
         app_notice(a, T(T_NOT_FRIENDS_YET));
         return -1;
     }
-    if (user < 0) {
-        app_notice(a, T(T_FRIEND_NEVER_ONLINE));
+    /* 1.5.1: no chat yet: every way to it is tried in turn (fm_next) */
+    LOCK(a);
+    memset(&a->fm, 0, sizeof(a->fm));
+    f = friend_at(a, index);
+    if (f) {
+        orbit_copy(a->fm.fid, sizeof(a->fm.fid), f->fid);
+        orbit_copy(a->fm.name, sizeof(a->fm.name), f->name);
+        orbit_copy(a->fm.pub, sizeof(a->fm.pub), f->pub);
+    }
+    a->fm.user = user;
+    a->fm.active = 1;
+    a->fm.until = orbit_millis() + 180000;
+    UNLOCK(a);
+    return fm_next(a);
+}
+/* 1.5.1: the next way to a friend's private chat (app_friend_message). In this order: a 24/7 host
+ * (dm_peer: the chat stays there while a console is off; it is made once both apps asked), the
+ * friend's own console (dm_owner), this console (dm_create, needs their user number here). A
+ * refusal or "not made yet" moves on (run_job sets fm.retry, manager_main calls this again). When
+ * no way is left after a "not made yet", the app keeps waiting and apply_groups opens the chat
+ * when it appears. Returns 0 while a request is under way or the app waits, else -1. */
+enum { FM_OWNER = 1 << 16, FM_LOCAL = 1 << 17 }; /* bits 1..15: the 24/7 links already asked */
+static int fm_next(OrbitApp *a) {
+    LOCK(a);
+    if (!a->fm.active) {
+        UNLOCK(a);
         return -1;
     }
-    cJSON *q = command("dm_create");
-    cJSON *u = cJSON_AddArrayToObject(q, "users");
-    cJSON_AddItemToArray(u, cJSON_CreateNumber(user));
-    return queue(a, 0, q);
+    int link = -1, route = 0, owner_offline = 0;
+    for (int i = 1; i < APP_LINKS && a->fm.pub[0] && link < 0; i++) {
+        const AppLink *L = &a->links[i];
+        if (L->used && !L->remove && L->always && L->state == LINK_ONLINE && !(a->fm.tried & 1 << i))
+            link = i, route = 1 << i;
+    }
+    for (int i = 1; i < APP_LINKS && a->fm.pub[0] && link < 0 && !(a->fm.tried & FM_OWNER); i++) {
+        const AppLink *L = &a->links[i];
+        if (!L->used || L->remove || strcmp(L->owner_pub, a->fm.pub))
+            continue;
+        if (L->state == LINK_ONLINE)
+            link = i, route = FM_OWNER;
+        else
+            owner_offline = 1;
+    }
+    if (link < 0 && a->fm.user >= 0 && !(a->fm.tried & FM_LOCAL))
+        link = 0, route = FM_LOCAL;
+    a->fm.tried |= route;
+    tracef("friend chat: way %d link %d", route, link);
+    cJSON *q = NULL;
+    int old_link = a->selected_link, old_group = a->selected_group, old_channel = a->selected_channel;
+    if (link >= 0) {
+        q = command(route == FM_OWNER ? "dm_owner" : route == FM_LOCAL ? "dm_create" : "dm_peer");
+        if (route == FM_LOCAL) {
+            cJSON *u = cJSON_AddArrayToObject(q, "users");
+            cJSON_AddItemToArray(u, cJSON_CreateNumber(a->fm.user));
+        } else if (route != FM_OWNER)
+            cJSON_AddStringToObject(q, "pub", a->fm.pub);
+        a->fm.inflight = 1;
+        /* the screen follows the chat this request selects, never the one open before */
+        a->selected_group = -1;
+        a->selected_channel = -1;
+        a->changed++;
+    } else if (a->fm.pending)
+        notice_locked(a, T(T_DM_PEER_WAIT)); /* stays active: apply_groups opens the chat */
+    else {
+        a->fm.active = 0;
+        if (a->fm.err[0])
+            notice_locked(a, a->fm.err);
+        else
+            notice_locked(a, T(owner_offline ? T_HOST_OFFLINE : T_FRIEND_NEVER_ONLINE));
+    }
+    int waiting = a->fm.active;
+    UNLOCK(a);
+    if (!q)
+        return waiting ? 0 : -1;
+    if (queue(a, link, q)) { /* busy or gone: queue() told the user */
+        LOCK(a);
+        a->fm.inflight = a->fm.active = 0;
+        if (a->selected_group < 0)
+            a->selected_link = old_link, a->selected_group = old_group, a->selected_channel = old_channel;
+        UNLOCK(a);
+        return -1;
+    }
+    return 0;
 }
 int app_group_dm(OrbitApp *a, const int *friends, int count) {
     cJSON *q = command("dm_create");
@@ -4757,13 +5291,50 @@ static int plugin_installed_file(const char *file) {
     return 0;
 }
 #ifdef ORBIT_PS4 /* 1.3: GoldHEN plugin (orbit-ps4/plugin), listed in /data/GoldHEN/plugins.ini */
-int app_plugin_installed(void) { return goldhen_plugin_installed(""); }
+/* 1.5.1: plus the payload (orbit-ps4/plugin/notify_payload_ps4.c) for when ORBIT is closed */
+int app_plugin_installed(void) { return goldhen_plugin_installed("") || goldhen_payload_installed(""); }
+/* hands the payload to GoldHEN's PayLoader on this console, so it runs now and not only after the
+ * next restart. Best effort: without PayLoader it simply starts with AutoRun. */
+static void payload_launch(const char *elf) {
+    FILE *f = fopen(elf, "rb");
+    if (!f)
+        return;
+    int fd = orbit_tcp_connect("127.0.0.1", GOLDHEN_PAYLOADER_PORT, NULL, 0);
+    char buf[8192];
+    size_t n;
+    int bad = fd < 0;
+    while (!bad && (n = fread(buf, 1, sizeof(buf), f)) > 0)
+        for (size_t at = 0; !bad && at < n;) {
+            ssize_t k = send(fd, buf + at, n - at, 0);
+            if (k <= 0)
+                bad = 1;
+            else
+                at += (size_t)k;
+        }
+    fclose(f);
+    if (fd >= 0)
+        orbit_socket_close(fd);
+}
 int app_plugin_install(const char *appdir) {
     char src[512];
     snprintf(src, sizeof(src), "%s/orbit_notify.prx", appdir);
-    return goldhen_plugin_install("", src);
+    int plugin = goldhen_plugin_install("", src);
+    snprintf(src, sizeof(src), "%s/orbit_notify.elf", appdir);
+    int payload = goldhen_payload_install("", src);
+    if (!payload) {
+        remove(PAYLOAD_STOP);
+        /* always: a newer payload ends a running older one itself (notify_payload_ps4.c) */
+        payload_launch(GOLDHEN_PAYLOAD);
+    }
+    return plugin < 0 && payload < 0 ? -1 : 0;
 }
-int app_plugin_remove(void) { return goldhen_plugin_remove(""); }
+int app_plugin_remove(void) {
+    FILE *f = fopen(PAYLOAD_STOP, "w"); /* a running payload ends itself within seconds */
+    if (f)
+        fclose(f);
+    int plugin = goldhen_plugin_remove(""), payload = goldhen_payload_remove("");
+    return plugin < 0 || payload < 0 ? -1 : plugin == 1 && payload == 1 ? 1 : 0;
+}
 #else
 int app_plugin_installed(void) {
     return plugin_installed_file(PLUGIN_FILE);

@@ -504,11 +504,13 @@ int orbit_store_open(OrbitStore *s, const char *path) {
     return orbit_store_open_lang(s, path, LANG_DE);
 }
 size_t orbit_img_quota_default; /* 1.5: set by orbit-cloud before the app starts; 0 = no limit */
+int orbit_always_on;            /* 1.5.1: set by orbit-cloud (orbit.h) */
 int orbit_store_open_lang(OrbitStore *s, const char *path, int lang) {
     memset(s, 0, sizeof(*s));
     pthread_mutex_init(&s->mutex, NULL);
     s->lang = lang;
     s->img_quota = orbit_img_quota_default;
+    s->always_on = orbit_always_on;
     host_lang = lang;
     s->data.version = 2;
     s->data.next_id = 1;
@@ -1413,6 +1415,33 @@ static cJSON *groups_reply(OrbitStore *s, OrbitSession *sess, int uid) {
         cJSON_AddNumberToObject(x, "last", last);
         cJSON_AddItemToArray(a, x);
     }
+    /* 1.5.1: who is typing right now, in the servers / DMs this person is in and channels they see */
+    uint64_t tnow = orbit_millis();
+    cJSON *typing = NULL;
+    for (int tg = 0; tg < ORBIT_GROUPS; tg++) {
+        const OrbitGroup *gr = &d->group[tg];
+        if (!gr->used || !(gr->members & bit))
+            continue;
+        for (int j = 0; j < d->users && j < ORBIT_USERS; j++) {
+            int tc = s->typing[tg][j].ch;
+            if (j == uid || s->typing[tg][j].until <= tnow || !(gr->members & (UINT32_C(1) << j)) || tc < 0 ||
+                tc >= ORBIT_CHANNELS || !gr->ch[tc].used || (gr->kind != GK_DM && !orbit_can_view(d, tg, tc, uid)))
+                continue;
+            if (!typing)
+                typing = cJSON_AddArrayToObject(v, "typing");
+            if (cJSON_GetArraySize(typing) >= 16)
+                break;
+            cJSON *x = cJSON_CreateObject();
+            cJSON_AddNumberToObject(x, "group", tg);
+            cJSON_AddNumberToObject(x, "channel", tc);
+            cJSON_AddStringToObject(x, "name", d->user[j].name);
+            char tid[ORBIT_ID_TEXT] = "";
+            if (d->user[j].has_pub)
+                orbit_id_text(tid, d->user[j].pub);
+            cJSON_AddStringToObject(x, "oid", tid);
+            cJSON_AddItemToArray(typing, x);
+        }
+    }
     return v;
 }
 static cJSON *friends_reply(OrbitStore *s) {
@@ -1472,6 +1501,8 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         cJSON *v = ok();
         cJSON_AddStringToObject(v, "server", s->server_id);
         cJSON_AddNumberToObject(v, "protocol", ORBIT_PROTOCOL);
+        if (s->always_on)
+            cJSON_AddNumberToObject(v, "always", 1);
         if (d->owner_user >= 0 && d->user[d->owner_user].has_pub) {
             const OrbitUser *o = &d->user[d->owner_user];
             char pub[65], id[ORBIT_ID_TEXT];
@@ -2187,6 +2218,107 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         *changed = 1;
         return ok();
     }
+    if (!strcmp(op, "dm_peer")) {
+        /* 1.5.1: the private chat of two friends on a 24/7 host. Each app asks for its friends; the
+         * chat is made only when BOTH have asked (nobody can open a chat with a stranger here). */
+        uint8_t pk[32];
+        if (!s->always_on || sess->local || !d->user[uid].has_pub ||
+            strlen(orbit_string(r, "pub")) != 64 || orbit_unhex(pk, orbit_string(r, "pub"), 32))
+            return fail(E_NOT_FRIEND);
+        int o = -1;
+        for (int j = 0; j < d->users && j < ORBIT_USERS; j++)
+            if (j != uid && d->user[j].has_pub && !memcmp(d->user[j].pub, pk, 32)) {
+                o = j;
+                break;
+            }
+        if (!memcmp(d->user[uid].pub, pk, 32))
+            return fail(E_NOT_FRIEND);
+        if (o < 0) { /* the friend has no account on this host yet: remember the request */
+            int seen = 0;
+            for (int i = 0; i < 64 && !seen; i++)
+                seen = s->dm_want_pub[i].uid == uid + 1 && !memcmp(s->dm_want_pub[i].pub, pk, 32);
+            if (!seen) {
+                int i = s->dm_want_pub_next++ % 64;
+                s->dm_want_pub[i].uid = uid + 1; /* 0 = empty slot */
+                memcpy(s->dm_want_pub[i].pub, pk, 32);
+            }
+            cJSON *v = ok();
+            cJSON_AddNumberToObject(v, "pending", 1);
+            return v;
+        }
+        s->dm_want[uid] |= UINT32_C(1) << o;
+        uint32_t want = bit | UINT32_C(1) << o;
+        for (int i = 0; i < ORBIT_GROUPS; i++)
+            if (d->group[i].used && d->group[i].kind == GK_DM && d->group[i].members == want) {
+                cJSON *v = ok();
+                cJSON_AddNumberToObject(v, "group", i);
+                return v;
+            }
+        int theirs = s->dm_want[o] >> uid & 1;
+        for (int i = 0; i < 64 && !theirs; i++)
+            theirs = s->dm_want_pub[i].uid == o + 1 && !memcmp(s->dm_want_pub[i].pub, d->user[uid].pub, 32);
+        if (!theirs) {
+            cJSON *v = ok();
+            cJSON_AddNumberToObject(v, "pending", 1);
+            return v;
+        }
+        int id = new_group_slot(d);
+        if (id < 0)
+            return fail(E_GROUPS_FULL);
+        char generated[33];
+        if (new_group_code(d, generated))
+            return fail(E_RANDOM);
+        OrbitGroup *g = &d->group[id];
+        memset(g, 0, sizeof(*g));
+        g->used = 1;
+        g->kind = GK_DM;
+        g->owner = uid; /* a member: the host's operator has no say in it */
+        g->members = want;
+        strcpy(g->invite, generated);
+        add_channel(g, "dm", CH_TEXT, -1);
+        default_roles(g);
+        *changed = 1;
+        cJSON *v = ok();
+        cJSON_AddNumberToObject(v, "group", id);
+        return v;
+    }
+    if (!strcmp(op, "dm_owner")) {
+        /* 1.5.1: a friend opens the private chat with the owner of this console. The owner can only
+         * start it when the friend has signed in on the owner's console at least once (it needs
+         * their user number there); this works the other way round, from the friend's side. */
+        int o = d->owner_user;
+        if (sess->local || o < 0 || o >= d->users || o == uid || !d->user[uid].has_pub)
+            return fail(E_NOT_FRIEND);
+        int f = find_friend_pub(d, d->user[uid].pub);
+        if (f < 0 || d->friend_[f].state != FR_FRIENDS)
+            return fail(E_NOT_FRIEND);
+        uint32_t want = bit | UINT32_C(1) << o;
+        for (int i = 0; i < ORBIT_GROUPS; i++)
+            if (d->group[i].used && d->group[i].kind == GK_DM && d->group[i].members == want) {
+                cJSON *v = ok();
+                cJSON_AddNumberToObject(v, "group", i);
+                return v;
+            }
+        int id = new_group_slot(d);
+        if (id < 0)
+            return fail(E_GROUPS_FULL);
+        char generated[33];
+        if (new_group_code(d, generated))
+            return fail(E_RANDOM);
+        OrbitGroup *g = &d->group[id];
+        memset(g, 0, sizeof(*g));
+        g->used = 1;
+        g->kind = GK_DM;
+        g->owner = o; /* the console's owner keeps the say over chats on it */
+        g->members = want;
+        strcpy(g->invite, generated);
+        add_channel(g, "dm", CH_TEXT, -1);
+        default_roles(g);
+        *changed = 1;
+        cJSON *v = ok();
+        cJSON_AddNumberToObject(v, "group", id);
+        return v;
+    }
     if (!strcmp(op, "dm_create")) {
         /* private (group) conversation with friends, hosted on this PS3 */
         if (!sess->local)
@@ -2437,6 +2569,19 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         }
         return v;
     }
+    if (!strcmp(op, "typing")) { /* 1.5.1: shown to the others as "... is typing", not saved */
+        int ch = number(r, "channel", -1), on = number(r, "on", 1);
+        if (ch < 0 || ch >= ORBIT_CHANNELS || !g->ch[ch].used || g->ch[ch].type != CH_TEXT ||
+            (g->kind != GK_DM && !orbit_can_view(d, gid, ch, uid)))
+            return fail(E_NO_CHANNEL);
+        if (!(perms & P_SEND) || (g->muted & bit) || !roles_mask_allows(g, uid, g->ch[ch].send))
+            return fail(E_NO_PERMISSION);
+        if (g->kind == GK_DM && blocked_by_owner(d, uid))
+            return fail(E_NO_PERMISSION);
+        s->typing[gid][uid].until = on ? orbit_millis() + 6000 : 0;
+        s->typing[gid][uid].ch = ch;
+        return ok();
+    }
     if (!strcmp(op, "send")) {
         const char *body = orbit_string(r, "text");
         int ch = number(r, "channel", -1);
@@ -2476,6 +2621,7 @@ static cJSON *dispatch(OrbitStore *s, OrbitSession *sess, const cJSON *r, int *c
         if (img[0])
             img_quota_trim(s, img);
         sess->last_write = now;
+        s->typing[gid][uid].until = 0; /* the message is there: no longer typing */
         *changed = 1;
         cJSON *v = ok();
         cJSON_AddNumberToObject(v, "id", m->id);
